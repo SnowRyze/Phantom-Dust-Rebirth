@@ -321,6 +321,13 @@ if (-not (Test-Path $pdpl) -or -not $pdplSha) { Fail 'deps\pdpl\pd_loader_core.d
 if ((Get-FileHash $pdpl -Algorithm SHA256).Hash.ToLower() -ne $pdplSha) { Fail 'deps\pdpl\pd_loader_core.dll does not match the sha256 in deps\pdpl\VERSION.txt.' }
 Copy-Item $pdpl $files
 
+# Skill Editor's PDPL plugin: skill packs (.sp4) go into the game through its "load" command (pdnet, LoadSkillPacks).
+$skillLoader = Join-Path $root 'deps\skill_loader\skill_loader.dll'
+$skillSha = Select-String -Path (Join-Path $root 'deps\skill_loader\VERSION.txt') -Pattern '^sha256 skill_loader\.dll ([0-9a-f]{64})' | ForEach-Object { $_.Matches[0].Groups[1].Value } | Select-Object -First 1
+if (-not (Test-Path $skillLoader) -or -not $skillSha) { Fail 'deps\skill_loader\skill_loader.dll or its sha256 line in deps\skill_loader\VERSION.txt is missing.' }
+if ((Get-FileHash $skillLoader -Algorithm SHA256).Hash.ToLower() -ne $skillSha) { Fail 'deps\skill_loader\skill_loader.dll does not match the sha256 in deps\skill_loader\VERSION.txt.' }
+Copy-Item $skillLoader $files
+
 $eosIni = Join-Path $root 'private\eos.tester.ini'
 if (Test-Path $eosIni) { Copy-Item $eosIni (Join-Path $files 'eos.ini') }
 else { Write-Host "No private\eos.tester.ini: the kit has no eos.ini, so its players can't sign in to Epic (online play won't work)." -ForegroundColor Yellow }

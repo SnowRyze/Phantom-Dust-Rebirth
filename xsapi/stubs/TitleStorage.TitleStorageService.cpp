@@ -6,6 +6,7 @@
 #include "TitleStorage.TitleStorageBlobMetadataResult.h"
 #include "TitleStorage.TitleStorageBlobMetadata.h"
 #include <fstream>
+#include "../../src/gamepatches.h" // SkillDataNotStored
 
 
 namespace winrt::Microsoft::Xbox::Services::TitleStorage::implementation
@@ -71,6 +72,7 @@ namespace winrt::Microsoft::Xbox::Services::TitleStorage::implementation
             if (!LoadBlob(metadata.StorageType(), path, bytes, from))
             {
                 ::pdnet::Log(L"xsapi-pdnet: title storage %s '%s' -> no local copy, reporting 'not found'", StorageName(metadata.StorageType()), path.c_str());
+                if (path.rfind(L"gsdata_", 0) == 0) ::pdnet::gamepatches::SkillDataNotStored(); // the game keeps the file's skill data
                 throw winrt::hresult_error(HTTP_E_STATUS_NOT_FOUND, L"pdnet: no local copy of this title storage blob");
             }
 

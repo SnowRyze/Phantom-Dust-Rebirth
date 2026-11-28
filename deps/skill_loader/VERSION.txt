@@ -1,0 +1,5 @@
+Skill Editor's PDPL plugin (skill_loader.dll) by Torphedo: https://github.com/Torphedo/SkillEditor (skill_plugin)
+A custom build given by the user on 2026-11-28: it only registers the console command skill_loader!load <file.sp4> (no hook on the game's skill loading, no skills folder, no unlocking: the builds that loaded RoamingState\mods\skills at start crashed the game). Reads skill packs up to v4. Needs only KERNEL32 and PDPL's exports (command_register, logging_print, PHYSFS_*).
+pdlaunch copies it from the kit into RoamingState\mods\plugins; pdnet runs skill_loader!load for the packs in LocalState\pdnet\mod-skills\packs.txt after each time the game loads its skill data (SkillPackLoader) and then sets the usable skills from 374 to 500 (gsdata +0x14, as the plugin's hook did).
+To update it: replace the DLL and the sha256 line below (build.ps1 refuses a DLL that doesn't match it).
+sha256 skill_loader.dll 2c7e81627d2c8f3d101b085c9f8ab83e1a0810e15213e5a31d44225d496acad4

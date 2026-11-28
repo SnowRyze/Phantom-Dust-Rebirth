@@ -8,6 +8,7 @@
 #include <cwctype>
 #include <cstdio>
 #include <map>
+#include <array>
 #include <set>
 #include <unordered_set>
 #include <vector>
@@ -33,10 +34,12 @@ namespace modsync
             std::string sha, tag; // sha256 of the archive (lobbies compare it), the release tag (catalog mods)
             std::vector<std::string> pluginFiles; // plugins/*.dll|exe (step 8)
             std::string category;                 // mod-info.ini's category= (or pdmod.json's), e.g. Map
+            std::string tags;                     // mod-info.ini's tags= (or pdmod.json's), comma-separated: shown in the Mods list
             bool isMap = false;                   // a new map (.alr + .dat at the archive's root): a map slot, not copied to PDPL
             std::string warning;                  // shown in the Mods list, doesn't stop the mod (step 8)
             std::vector<std::string> after, before, touches, files; // files: lowercase game paths
             bool plugins = false, enabled = true, read = false;
+            bool keepCopy = false; // live: loads at game start and is in use, so PDPL's copy stays as it is
         };
 
         // ---- small helpers ----
@@ -169,9 +172,13 @@ namespace modsync
             return h;
         }
 
-        // Runs a hidden program and collects what it prints (at most 16 MB). False if it didn't start, timed out or failed.
+        // Runs a hidden program and collects what it prints (at most 512 MB). False if it didn't start, timed out, failed or
+        // printed more than that. (The limit was 16 MB and cut silently: Aquarium 0.6's 21 MB .alr reached the map slot
+        // without its last 5 MB - the textures and baked light - so the stage drew black, 2026-11-26.)
         bool RunCapture(std::wstring command, DWORD timeoutMs, std::string& out)
         {
+            constexpr size_t kMaxOutput = size_t(512) << 20;
+            bool tooBig = false;
             SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
             HANDLE read = nullptr, write = nullptr;
             if (!CreatePipe(&read, &write, &sa, 1u << 16)) return false;
@@ -203,7 +210,8 @@ namespace modsync
                 {
                     DWORD got = 0;
                     if (!ReadFile(read, buf, (std::min<DWORD>)(avail, sizeof(buf)), &got, nullptr) || !got) break;
-                    if (out.size() < (16u << 20)) out.append(buf, got);
+                    if (out.size() + got <= kMaxOutput) out.append(buf, got);
+                    else tooBig = true;
                     continue;
                 }
                 if (GetTickCount64() - start > timeoutMs) { timedOut = true; break; }
@@ -216,7 +224,8 @@ namespace modsync
             CloseHandle(pi.hProcess);
             CloseHandle(pi.hThread);
             CloseHandle(read);
-            return !timedOut && exit == 0;
+            if (tooBig) g_log(L"mods: a program printed more than %zu MB - its output wasn't used", kMaxOutput >> 20);
+            return !timedOut && !tooBig && exit == 0;
         }
 
         std::wstring Tar()
@@ -386,8 +395,9 @@ namespace modsync
                 size_t dot = name.find_last_of('.');
                 std::string ext = dot == std::string::npos ? "" : name.substr(dot);
                 bool root = slash == std::string::npos;
+                if (ext == ".sp4" || ext == ".sp3") { kinds.insert("skills"); continue; } // SkillEditor skill packs (SkillPacks)
                 if (p.rfind("plugins/", 0) == 0) { if (ext == ".dll" || ext == ".exe") { plugins = true; kinds.insert("plugins"); } continue; }
-                if (name == "pdmod.json" || (root && (ext == ".txt" || ext == ".md" || ext == ".png" || ext == ".jpg"))) continue;
+                if (name == "pdmod.json" || (root && (ext == ".ini" || ext == ".txt" || ext == ".md" || ext == ".png" || ext == ".jpg"))) continue;
                 if (ext == ".cso") kinds.insert("shaders");
                 else if (name.find("gsdata_") != std::string::npos) kinds.insert("skills");
                 else if (p.find("/map/") != std::string::npos || (name.size() > 4 && name[0] == 's' && name[1] == 't' && isdigit(static_cast<unsigned char>(name[2])) && isdigit(static_cast<unsigned char>(name[3]))))
@@ -412,7 +422,7 @@ namespace modsync
         bool LoadCache(const std::wstring& file, Mod& m)
         {
             std::string text = ReadText(file);
-            if (text.rfind("modinfo 2\n", 0) != 0) return false; // 2: category (mod-info.ini) kept too
+            if (text.rfind("modinfo 3\n", 0) != 0) return false; // 2: category (mod-info.ini) kept too; 3: tags
             std::string idHint;
             for (const auto& line : Split(text, '\n'))
             {
@@ -430,6 +440,7 @@ namespace modsync
                 else if (k == "before") m.before = Split(v, ',');
                 else if (k == "sha") m.sha = v;
                 else if (k == "category") m.category = v;
+                else if (k == "tags") m.tags = v;
             }
             m.read = true;
             return true;
@@ -437,9 +448,9 @@ namespace modsync
 
         void SaveCache(const std::wstring& file, const Mod& m)
         {
-            std::string t = "modinfo 2\n";
+            std::string t = "modinfo 3\n";
             t += "id=" + Field(m.id) + "\nname=" + Field(m.name) + "\nversion=" + Field(m.version) + "\nauthor=" + Field(m.author) +
-                 "\ndescription=" + Field(m.description) + "\nonline=" + m.online + "\nafter=" + Join(m.after, ',') + "\nbefore=" + Join(m.before, ',') + "\nsha=" + m.sha + "\ncategory=" + Field(m.category) + "\n";
+                 "\ndescription=" + Field(m.description) + "\nonline=" + m.online + "\nafter=" + Join(m.after, ',') + "\nbefore=" + Join(m.before, ',') + "\nsha=" + m.sha + "\ncategory=" + Field(m.category) + "\ntags=" + Field(m.tags) + "\n";
             for (const auto& f : m.files) t += "f " + f + "\n";
             WriteText(file, t);
         }
@@ -482,7 +493,7 @@ namespace modsync
                 std::string p = GamePath(raw);
                 if (p.empty() || p.find("..") != std::string::npos) continue;
                 if (p == "pdmod.json") manifestEntry = raw;
-                if (p == "mod-info.ini") iniEntry = raw;
+                if (p == "mod-info.ini" || (p == "modinfo.ini" && iniEntry.empty())) iniEntry = raw;
                 m.files.push_back(p);
             }
             if (!manifestEntry.empty())
@@ -500,6 +511,7 @@ namespace modsync
                     m.after = JsonGetStrings(json, "load_after");
                     m.before = JsonGetStrings(json, "load_before");
                     m.category = JsonGetString(json, "category");
+                    m.tags = Join(JsonGetStrings(json, "tags"), ',');
                 }
                 else g_log(L"mods: %s: pdmod.json couldn't be read", m.file.c_str());
             }
@@ -521,6 +533,7 @@ namespace modsync
                         else if (k == "author" && m.author.empty()) m.author = v;
                         else if (k == "desc" && m.description.empty()) m.description = v;
                         else if (k == "category" && m.category.empty()) m.category = v;
+                        else if (k == "tags" && m.tags.empty()) m.tags = v;
                     }
             }
             m.read = true;
@@ -671,12 +684,14 @@ namespace modsync
             return out;
         }
 
+        bool g_catalogRead = false; // this sync read the catalog itself (not an earlier copy)
         std::vector<CatalogEntry> LoadCatalog(const std::wstring& storeDir, const std::wstring& url)
         {
             std::string text;
             bool fetched = false;
             if (url.rfind(L"https://", 0) == 0) fetched = g_net && g_net->get(url, text, 8000);
             else if (!url.empty()) fetched = !(text = ReadText(url)).empty(); // a local file (testing)
+            g_catalogRead = fetched;
             std::wstring cache = storeDir + L"\\catalog.txt";
             if (fetched) WriteText(cache, text);
             else
@@ -769,6 +784,7 @@ namespace modsync
             auto isHex64 = [](const std::string& h) { return h.size() == 64 && h.find_first_not_of("0123456789abcdef") == std::string::npos; };
             const std::string key = "\"browser_download_url\"";
             size_t previous = 0; // where the asset before this one ended
+            std::vector<std::array<std::string, 3>> loose; // a release without an archive: its .sp4 / .sp3 and mod info (name, url, sha256)
             for (size_t at = json.find(key); at != std::string::npos && r.url.empty(); previous = at, at = json.find(key, at + 1))
             {
                 size_t i = SkipBlank(json, at + key.size());
@@ -777,7 +793,8 @@ namespace modsync
                 std::string url = JsonString(json, i);
                 std::string name = PercentDecode(url.substr(url.find_last_of('/') + 1));
                 std::wstring ext = Extension(Wide(name));
-                if (ext != L".zip" && ext != L".7z") continue;
+                bool looseFile = ext == L".sp4" || ext == L".sp3" || Lower(name) == "modinfo.ini" || Lower(name) == "mod-info.ini";
+                if (ext != L".zip" && ext != L".7z" && !looseFile) continue;
                 std::string hex, from;
                 std::string marker = "sha256 " + name + " ";
                 if (size_t s = body.find(marker); s != std::string::npos && isHex64(Lower(body.substr(s + marker.size(), 64))))
@@ -800,13 +817,28 @@ namespace modsync
                     }
                 }
                 if (hex.empty()) continue;
+                if (looseFile) { loose.push_back({ name, url, hex }); continue; }
                 r.url = url;
                 r.asset = name;
                 r.sha = hex;
                 if (from == "GitHub") g_log(L"mods: %S %S: %S's sha256 from GitHub (no line in the release notes)", e.id.c_str(), r.tag.c_str(), name.c_str());
             }
             if (r.tag.empty()) { why = "no release found"; return false; }
-            if (r.url.empty()) { why = "its newest release has no .zip / .7z (with a sha256: GitHub's, or a line in the notes)"; return false; }
+            // Skill packs (2026-11-26, Toaf's): a release may be just .sp4 files and a modinfo.ini, no archive. They're
+            // downloaded one by one, each checked against its sha256, and put in one zip (Download), the same bytes on every
+            // PC, so lobbies compare it as any mod. url "files:" + name|url|sha256 per file; sha: those, hashed.
+            bool packs = false;
+            for (const auto& l : loose) packs = packs || Lower(l[0]).find(".sp") != std::string::npos;
+            if (r.url.empty() && packs)
+            {
+                std::sort(loose.begin(), loose.end());
+                std::string list, all;
+                for (const auto& l : loose) list += (list.empty() ? "" : ";") + l[0] + "|" + l[1] + "|" + l[2], all += l[0] + ":" + l[2] + "\n";
+                r.url = "files:" + list;
+                r.asset = std::to_string(loose.size()) + " files.zip";
+                r.sha = g_net->sha256(all);
+            }
+            if (r.url.empty()) { why = "its newest release has no .zip / .7z, or .sp4 skill packs (with a sha256: GitHub's, or a line in the notes)"; return false; }
             r.checked = Now();
             return true;
         }
@@ -825,6 +857,42 @@ namespace modsync
             return out.empty() ? "release" : out;
         }
 
+        // A zip of stored files, always the same bytes for the same files: sorted names, no compression, a fixed time.
+        uint32_t Crc32(const std::string& data)
+        {
+            uint32_t crc = 0xFFFFFFFF;
+            for (unsigned char c : data)
+            {
+                crc ^= c;
+                for (int k = 0; k < 8; ++k) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1)));
+            }
+            return ~crc;
+        }
+
+        std::string StoredZip(std::vector<std::pair<std::string, std::string>> files) // name, bytes
+        {
+            std::sort(files.begin(), files.end());
+            auto u16 = [](std::string& s, uint16_t v) { s.append(reinterpret_cast<const char*>(&v), 2); };
+            auto u32 = [](std::string& s, uint32_t v) { s.append(reinterpret_cast<const char*>(&v), 4); };
+            std::string out, central;
+            for (const auto& [name, data] : files)
+            {
+                uint32_t crc = Crc32(data), at = static_cast<uint32_t>(out.size()), size = static_cast<uint32_t>(data.size());
+                u32(out, 0x04034b50); u16(out, 10); u16(out, 0); u16(out, 0); u16(out, 0); u16(out, 0x21); // version, flags, stored, 00:00 1980-01-01
+                u32(out, crc); u32(out, size); u32(out, size); u16(out, static_cast<uint16_t>(name.size())); u16(out, 0);
+                out += name + data;
+                u32(central, 0x02014b50); u16(central, 20); u16(central, 10); u16(central, 0); u16(central, 0); u16(central, 0); u16(central, 0x21);
+                u32(central, crc); u32(central, size); u32(central, size); u16(central, static_cast<uint16_t>(name.size())); u16(central, 0); u16(central, 0);
+                u16(central, 0); u16(central, 0); u32(central, 0); u32(central, at);
+                central += name;
+            }
+            uint32_t centralAt = static_cast<uint32_t>(out.size());
+            out += central;
+            u32(out, 0x06054b50); u16(out, 0); u16(out, 0); u16(out, static_cast<uint16_t>(files.size())); u16(out, static_cast<uint16_t>(files.size()));
+            u32(out, static_cast<uint32_t>(central.size())); u32(out, centralAt); u16(out, 0);
+            return out;
+        }
+
         // Downloads the release into modstore\<id>\<tag>.<ext> (if it isn't there yet), checks it, keeps the newest 3.
         bool Download(const CatalogEntry& e, const Release& r, const std::wstring& dir, std::string& why)
         {
@@ -833,8 +901,25 @@ namespace modsync
             CreateDirectoryW(dir.c_str(), nullptr);
             std::string data;
             g_log(L"mods: %S: downloading %S (%S)", e.id.c_str(), r.asset.c_str(), r.tag.c_str());
-            if (!g_net->get(Wide(r.url), data, 120000)) { why = "the download failed"; return false; }
-            if (g_net->sha256(data) != r.sha) { why = "the download doesn't match its sha256"; return false; }
+            if (r.url.rfind("files:", 0) == 0) // loose files (skill packs): each checked, then one zip
+            {
+                std::vector<std::pair<std::string, std::string>> files;
+                for (const auto& item : Split(r.url.substr(6), ';'))
+                {
+                    auto f = Split(item, '|');
+                    std::string bytes;
+                    if (f.size() != 3 || f[0].find_first_of("/\\") != std::string::npos) { why = "a file in the release has an odd name"; return false; }
+                    if (!g_net->get(Wide(f[1]), bytes, 60000)) { why = "the download of " + f[0] + " failed"; return false; }
+                    if (g_net->sha256(bytes) != f[2]) { why = f[0] + " doesn't match its sha256"; return false; }
+                    files.push_back({ f[0], bytes });
+                }
+                data = StoredZip(files);
+            }
+            else
+            {
+                if (!g_net->get(Wide(r.url), data, 120000)) { why = "the download failed"; return false; }
+                if (g_net->sha256(data) != r.sha) { why = "the download doesn't match its sha256"; return false; }
+            }
             if (!WriteText(file, data)) { why = "couldn't be saved"; return false; }
             g_log(L"mods: %S %S: downloaded, %zu bytes, sha256 ok", e.id.c_str(), r.tag.c_str(), data.size());
             std::vector<std::pair<uint64_t, std::wstring>> versions;
@@ -867,7 +952,7 @@ namespace modsync
                 std::wstring lower = LowerW(e.name);
                 if (e.dir)
                 {
-                    if (root && (lower == L"plugins" || lower == L"disabled")) continue;
+                    if (root && (lower == L"plugins" || lower == L"disabled" || lower == L"skills")) continue; // skills\: the skill packs (pdlaunch)
                     n += LooseFiles(dir + L"\\" + e.name, false);
                 }
                 else if (!root || (!IsArchive(e.name) && Extension(e.name) != L".dll" && Extension(e.name) != L".exe" && Extension(e.name) != L".tmp"))
@@ -877,12 +962,14 @@ namespace modsync
         }
     }
 
-    void Sync(const std::wstring& localState, LogFn log, const Net* net, const std::wstring& catalogUrl, const std::wstring& gameDir)
+    bool Sync(const std::wstring& localState, LogFn log, const Net* net, const std::wstring& catalogUrl, const std::wstring& gameDir,
+              const std::function<bool(const std::string& needsRestart)>& beforeFiles)
     {
         g_log = log;
         g_net = net;
+        g_catalogRead = false;
         size_t cut = localState.find_last_of(L'\\');
-        if (localState.empty() || cut == std::wstring::npos) { log(L"mods: no LocalState folder - mods not synced"); return; }
+        if (localState.empty() || cut == std::wstring::npos) { log(L"mods: no LocalState folder - mods not synced"); return false; }
         std::wstring pdnetDir = localState + L"\\pdnet", roaming = localState.substr(0, cut) + L"\\RoamingState";
         std::wstring pdplDir = roaming + L"\\mods", disabledDir = pdplDir + L"\\disabled", localDir = pdnetDir + L"\\mods",
                      storeDir = pdnetDir + L"\\modstore", cacheDir = pdnetDir + L"\\modinfo";
@@ -957,7 +1044,7 @@ namespace modsync
                     {
                         bool catalogs = !e.url.empty() && e.tag == l->tag; // the catalog names that release: no API lookup
                         if (catalogs) r = CatalogRelease(e);
-                        if ((!catalogs && !LookUpRelease(e, l->tag, r, why, answered)) || r.sha.rfind(l->sha, 0) != 0 || !Download(e, r, storeDir + L"\\" + Wide(e.id), why))
+                        if ((!catalogs && !LookUpRelease(e, l->tag, r, why, answered)) || (r.url.rfind("files:", 0) != 0 && r.sha.rfind(l->sha, 0) != 0) || !Download(e, r, storeDir + L"\\" + Wide(e.id), why))
                         {
                             if (why.empty()) why = "the lobby's file isn't that release's";
                             log(L"mods: %S %S (for the lobby): %S", e.id.c_str(), l->tag.c_str(), why.c_str());
@@ -977,8 +1064,12 @@ namespace modsync
                 auto cached = releases.find(e.id);
                 bool fromCatalog = !e.url.empty();
                 std::string webTag;
-                bool web = !fromCatalog && g_net->latestTag && g_net->latestTag(Wide(e.repo), webTag, 8000);
+                // The website is asked for every mod, also those with release fields (2026-11-23: Aquarium 0.6 was in the
+                // catalog, but games read GitHub's 5-minute-old copy of it, and the Action only runs every few hours):
+                // its tag isn't cached, costs no API lookup, and wins over a catalog line with another release.
+                bool web = g_catalogRead && g_net->latestTag && g_net->latestTag(Wide(e.repo), webTag, 5000);
                 if (web) webTag = PercentDecode(webTag);
+                if (web && webTag != e.tag) fromCatalog = false;
                 bool known = !fromCatalog && cached != releases.end() && (web ? cached->second.tag == webTag : !cached->second.url.empty());
                 bool answered = false;
                 if (known && cached->second.url.empty()) // that release was looked at: no usable file in it
@@ -1005,6 +1096,11 @@ namespace modsync
                     releases[e.id] = r;
                     changed = true;
                 }
+                else if (!e.url.empty()) // the API didn't answer (its hourly limit): the catalog's release meanwhile
+                {
+                    log(L"mods: %S: %S - using the catalog's release (%S)", e.id.c_str(), why.c_str(), e.tag.c_str());
+                    r = CatalogRelease(e);
+                }
                 else if (cached != releases.end() && !cached->second.url.empty())
                 {
                     log(L"mods: %S: %S - using the release found earlier (%S)", e.id.c_str(), why.c_str(), cached->second.tag.c_str());
@@ -1020,7 +1116,15 @@ namespace modsync
                     changed = true;
                     continue;
                 }
-                if (!Download(e, r, storeDir + L"\\" + Wide(e.id), why))
+                bool downloaded = Download(e, r, storeDir + L"\\" + Wide(e.id), why);
+                // A release whose file was replaced (its sha256 in the catalog or releases.txt is the old file's): looked up again.
+                if (!downloaded && why.find("sha256") != std::string::npos && LookUpRelease(e, "", r, why, answered))
+                {
+                    releases[e.id] = r;
+                    changed = true;
+                    downloaded = Download(e, r, storeDir + L"\\" + Wide(e.id), why);
+                }
+                if (!downloaded)
                 {
                     log(L"mods: %S %S: %S", e.id.c_str(), r.tag.c_str(), why.c_str());
                     notDownloaded[e.id] = why;
@@ -1195,26 +1299,98 @@ namespace modsync
                 for (const auto& m : mods) found = found || (m.id == l.id && m.enabled);
                 if (!found) log(L"mods: the lobby's %S isn't here (or isn't the same file) - joining will be refused again", l.id.c_str());
             }
-        std::vector<std::string> lobbyOrder;
-        for (const auto& l : lobbyMods) lobbyOrder.push_back(l.id);
-        auto rank = [&](const Mod& m)
-        {
-            const auto& list = lobbyStart ? lobbyOrder : order;
-            auto it = std::find(list.begin(), list.end(), m.id);
-            if (it != list.end()) return static_cast<size_t>(it - list.begin());
-            if (!lobbyStart) return order.size();
-            auto own = std::find(order.begin(), order.end(), m.id); // after the lobby's, in the player's own order
-            return list.size() + (own == order.end() ? order.size() : static_cast<size_t>(own - order.begin()));
-        };
-        std::stable_sort(mods.begin(), mods.end(), [&](const Mod& a, const Mod& b)
+        // The order (the top one wins where two change the same file) is fixed: it comes from the mods themselves and is the
+        // same on every PC (the user, 2026-11-23: "make the mod order NEVER change"). By id, except that a mod goes above
+        // the ones it must load over (load_after) and below those that must load over it (load_before); mods that are off
+        // count too, so turning one on or off moves nothing. The player's own PDPL archives come last, by file name, as
+        // PDPL mounts them. (mods_order in settings.ini only says which mods the player has seen in the list.)
+        std::stable_sort(mods.begin(), mods.end(), [](const Mod& a, const Mod& b)
         {
             bool aPdpl = a.source == Source::Pdpl, bPdpl = b.source == Source::Pdpl;
             if (aPdpl != bPdpl) return !aPdpl; // our links first: "!rb" sorts before the player's own names
-            if (aPdpl) return LowerW(a.file) < LowerW(b.file); // PDPL's order: by name
-            size_t ra = rank(a), rb = rank(b);
-            if (ra != rb) return ra < rb;
+            if (aPdpl) return LowerW(a.file) < LowerW(b.file);
             return a.id < b.id;
         });
+        {
+            std::vector<Mod> placed, left;
+            for (auto& m : mods) left.push_back(std::move(m));
+            auto above = [](const Mod& a, const Mod& b) // a must be above b
+            {
+                return std::find(a.after.begin(), a.after.end(), b.id) != a.after.end() || std::find(b.before.begin(), b.before.end(), a.id) != b.before.end();
+            };
+            while (!left.empty())
+            {
+                size_t pick = 0; // a loop in load_after / load_before: the first one left
+                for (size_t i = 0; i < left.size(); ++i)
+                {
+                    bool free = true;
+                    for (size_t j = 0; j < left.size() && free; ++j)
+                        free = i == j || left[i].source == Source::Pdpl || left[j].source == Source::Pdpl || !above(left[j], left[i]);
+                    if (free) { pick = i; break; }
+                }
+                placed.push_back(std::move(left[pick]));
+                left.erase(left.begin() + pick);
+            }
+            mods = std::move(placed);
+        }
+
+        // ---- while the game runs: can these changes be made now? ----
+        // What the game or PDPL reads only at start must stay exactly as the last sync left it (mods-state.txt): the same
+        // mods with such files, in the same order. Nothing has been changed yet at this point.
+        std::vector<std::string> pending; // mods whose change waits for the next game start
+        if (beforeFiles)
+        {
+            auto bootOnly = [](const std::string& touches)
+            {
+                for (const auto& t : Split(touches, ','))
+                    // "skills" live too (2026-11-28): pdnet puts the game's own skill data back (its full copy from before
+                    // any pack) and has SkillEditor's plugin load the packs still on, a second after the change
+                    // (SkillPackLoader): on, off and updates alike.
+                    if (t != "maps" && t != "models" && t != "animation" && t != "audio" && t != "ui" && t != "skills") return true;
+                return false;
+            };
+            auto skills = [](const std::string& touches)
+            {
+                for (const auto& t : Split(touches, ',')) if (t == "skills") return true;
+                return false;
+            };
+            std::map<std::string, std::string> before; // what's loaded of them: id -> sha256 (12)
+            std::vector<std::vector<std::string>> rows(1, std::vector<std::string>(1)); // lines of fields, empty ones kept (Split drops them)
+            for (char c : ReadText(pdnetDir + L"\\mods-state.txt"))
+            {
+                if (c == '\n') rows.emplace_back(1);
+                else if (c == '\t') rows.back().emplace_back();
+                else if (c != '\r') rows.back().back() += c;
+            }
+            for (auto& f : rows)
+            {
+                if (f[0] != "mod") continue;
+                f.resize((std::max<size_t>)(f.size(), 17));
+                if (f[2] == "on" && !f[12].empty() && f[11].rfind("has plugins", 0) != 0 && (bootOnly(f[8]) || skills(f[8]))) before[f[1]] = f[16];
+            }
+            // Such a mod keeps the state it started with, and everything else changes now (2026-11-23: a harmless test mod
+            // turned off held back a lobby's maps). Only a lobby's own mods (gameplay ones) must match exactly: then why
+            // names what can't.
+            std::string why;
+            for (auto& m : mods)
+            {
+                std::string touches = Join(m.touches, ',');
+                if (m.path.empty() || m.problem.rfind("has plugins", 0) == 0 || !(bootOnly(touches) || skills(touches))) continue;
+                auto was = before.find(m.id);
+                bool loaded = was != before.end(), same = loaded == m.enabled && (!loaded || was->second == m.sha.substr(0, 12));
+                if (same) continue;
+                if (!bootOnly(touches)) continue; // a skill mod turned on, off or updated: now (pdnet puts the game's own skill data back and loads the packs still on)
+                if (lobbyStart && m.online != "local") { why += (why.empty() ? "" : ", ") + (m.name.empty() ? m.id : m.name); continue; }
+                m.enabled = loaded;
+                if (loaded && was->second != m.sha.substr(0, 12)) m.keepCopy = true, m.sha = was->second;
+                pending.push_back(m.name.empty() ? m.id : m.name);
+            }            if (!beforeFiles(why))
+            {
+                // A lobby's request was for this sync: it's the next start's again.
+                if (lobbyStart) MoveFileExW((pdnetDir + L"\\lobby-mods.used.txt").c_str(), (pdnetDir + L"\\lobby-mods.txt").c_str(), MOVEFILE_REPLACE_EXISTING);
+                return false;
+            }
+        }
 
         // ---- PDPL's mods folder ----
         std::map<std::string, std::wstring> existing; // id -> our current file there
@@ -1250,6 +1426,7 @@ namespace modsync
                 if (Move(pdplDir + L"\\" + it->second, target)) ++renamed;
             }
             uint64_t size = 0, time = 0;
+            if (m.keepCopy && Exists(target)) continue;
             if (!FileInfo(target, size, time) || size != m.size || time != m.mtime)
             {
                 if (CopyFileW(m.path.c_str(), target.c_str(), FALSE)) ++copied; // keeps the write time, so it's copied only when it changes
@@ -1303,7 +1480,17 @@ namespace modsync
                 if (map.alr.empty() || map.dat.empty()) { log(L"mods: %S: its map files couldn't be read - no map slot", m.id.c_str()); continue; }
                 maps.push_back(std::move(map));
             }
-            mapslots::Generate(gameDir, pdplDir, pdnetDir, maps, log);
+            // Every mod's preview image (preview.png, or a picture at its root), for the Mods list, on or off.
+            std::vector<mapslots::MapMod> previews;
+            for (const auto& m : mods)
+            {
+                if (m.path.empty()) continue; // not downloaded
+                mapslots::MapMod p{ m.id, m.name };
+                for (const auto& f : m.files)
+                    if (Lower(f) == "preview.png") { ExtractGameFile(m, f, p.preview); break; }
+                if (!p.preview.empty()) previews.push_back(std::move(p));
+            }
+            mapslots::Generate(gameDir, pdplDir, pdnetDir, maps, previews, log);
         }
         else log(L"mods: game folder unknown - map slots not made");
 
@@ -1317,6 +1504,59 @@ namespace modsync
             CreateDirectoryW(skillDir.c_str(), nullptr);
             for (const auto& f : List(skillDir))
                 if (!f.dir) DeleteFileW((skillDir + L"\\" + f.name).c_str());
+            // Skill packs (.sp4) of the mods that are on: into LocalState\pdnet\mod-skills\packs, listed in packs.txt
+            // (lowest mod first, so the top one wins a slot two packs change). pdnet has SkillEditor's PDPL plugin
+            // (skill_loader.dll, kit) load each with its "load" command, by full path, whenever the game has loaded
+            // its skill data (SkillPackLoader). Not PDPL's /skills/ folder: the plugin loading from there itself, in
+            // its hook on the game's skill loading, crashed the game at start (2026-11-28, both builds); pdlaunch-*
+            // files left there are deleted.
+            {
+                std::wstring skillsDir = pdplDir + L"\\skills";
+                for (const auto& f : List(skillsDir))
+                    if (!f.dir && LowerW(f.name).rfind(L"pdlaunch-", 0) == 0) DeleteFileW((skillsDir + L"\\" + f.name).c_str());
+                std::wstring packDir = skillDir + L"\\packs";
+                CreateDirectoryW(packDir.c_str(), nullptr);
+                for (const auto& f : List(packDir))
+                    if (!f.dir) DeleteFileW((packDir + L"\\" + f.name).c_str());
+                std::string list, names;
+                int n = 0;
+                for (auto m = mods.rbegin(); m != mods.rend(); ++m)
+                {
+                    bool mounted = m->enabled && !m->path.empty() && (m->problem.empty() || m->problem.rfind("has plugins", 0) != 0);
+                    if (!mounted) continue;
+                    std::vector<std::string> packFiles;
+                    for (const auto& p : m->files)
+                        if (p.size() > 4 && Lower(p.substr(p.size() - 4)) == ".sp4") packFiles.push_back(p);
+                    std::sort(packFiles.begin(), packFiles.end());
+                    for (const auto& p : packFiles)
+                    {
+                        std::string pack;
+                        if (!ExtractGameFile(*m, p, pack)) { log(L"mods: %S: couldn't read %S", m->id.c_str(), p.c_str()); continue; }
+                        if (pack.size() < 4 || pack.compare(0, 3, "SP4") != 0) { log(L"mods: %S: %S isn't a skill pack (no SP4 header) - not used", m->id.c_str(), p.c_str()); continue; }
+                        // <order>-<mod>-<sha>.sp4: plain characters (no quoting on the plugin's command line), and a
+                        // different mod or version gives a different packs.txt (pdnet loads again only when it changes)
+                        std::string safe;
+                        for (char c : m->id) safe += (isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_') ? c : '_';
+                        wchar_t name[128];
+                        swprintf_s(name, L"%03d-%S-%S.sp4", ++n, safe.substr(0, 60).c_str(), m->sha.substr(0, 8).c_str());
+                        WriteText(packDir + L"\\" + name, pack);
+                        list += Utf8(packDir + L"\\" + name) + "\n";
+                        names += (names.empty() ? "" : ", ") + m->id + "/" + p;
+                    }
+                }
+                WriteText(skillDir + L"\\packs.txt", list);
+                if (n) log(L"mods: skill packs for SkillEditor's plugin (pdnet loads them): %d (%S)", n, names.c_str());
+                // The plugin itself, from the kit (next to pdlaunch.exe), into PDPL's plugins folder.
+                wchar_t exe[MAX_PATH];
+                DWORD got = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+                std::wstring kit(exe, got);
+                kit = kit.substr(0, kit.find_last_of(L'\\') + 1);
+                std::wstring plugin = kit + L"skill_loader.dll", pluginDir = pdplDir + L"\\plugins", target = pluginDir + L"\\skill_loader.dll";
+                CreateDirectoryW(pluginDir.c_str(), nullptr);
+                if (!Exists(plugin)) log(L"mods: skill_loader.dll (SkillEditor's PDPL plugin) not found next to pdlaunch.exe - skill packs can't load");
+                else if (ReadBytes(plugin) != ReadBytes(target))
+                    log(CopyFileW(plugin.c_str(), target.c_str(), FALSE) ? L"mods: skill_loader.dll put in PDPL's plugins folder" : L"mods: skill_loader.dll couldn't be put in PDPL's plugins folder");
+            }
             for (const char* lang : { "en", "ja" })
             {
                 std::string gamePath = std::string("assets/data/gstorage/gsdata_") + lang + ".dat", data, from;
@@ -1352,11 +1592,16 @@ namespace modsync
         state += "# mod id on|off source name version author online touches plugins files problem path load_after load_before description sha256(12) tag plugin_files warning map\n";
         if (lobbyStart) state += "lobbystart\t1\n"; // this start uses a lobby's mods (the Mods list says so)
         state += "loose\t" + std::to_string(loose) + "\n";
+        // For the Mods list's update check: whether the catalog itself was read, and the mods that are on whose newest
+        // release couldn't be had (an older download may still be in use).
+        for (const auto& name : pending) state += "pending\t" + Field(name) + "\n";
+        state += std::string("catalog\t") + (g_catalogRead ? "read" : "old") + "\n";
+        for (const auto& [id, why] : notDownloaded) state += "notdownloaded\t" + Field(id) + "\t" + Field(why) + "\n";
         for (const auto& m : mods)
             state += "mod\t" + m.id + "\t" + (m.enabled ? "on" : "off") + "\t" + Utf8(SourceName(m.source)) + "\t" + Field(m.name) + "\t" +
                      Field(m.version) + "\t" + Field(m.author) + "\t" + m.online + "\t" + Join(m.touches, ',') + "\t" + (m.plugins ? "1" : "0") + "\t" +
                      std::to_string(m.files.size()) + "\t" + Field(m.problem) + "\t" + Field(Utf8(m.path)) + "\t" + Join(m.after, ',') + "\t" + Join(m.before, ',') + "\t" + Field(m.description) + "\t" +
-                     m.sha.substr(0, 12) + "\t" + Field(m.tag) + "\t" + Field(Join(m.pluginFiles, ';')) + "\t" + Field(m.warning) + "\t" + (m.isMap ? "map" : "") + "\n";
+                     m.sha.substr(0, 12) + "\t" + Field(m.tag) + "\t" + Field(Join(m.pluginFiles, ';')) + "\t" + Field(m.warning) + "\t" + (m.isMap ? "map" : "") + "\t" + Field(m.tags) + "\t" + Field(m.category) + "\n";
         state += conflicts;
         if (!WriteText(pdnetDir + L"\\mods-state.txt", state)) log(L"mods: couldn't write mods-state.txt");
 
@@ -1372,5 +1617,6 @@ namespace modsync
         if (copied || renamed || removed || moved) log(L"mods: PDPL's mods folder: %d copied, %d renamed, %d removed, %d moved to or from disabled", copied, renamed, removed, moved);
         if (loose) log(L"mods: %zu loose file(s) in PDPL's mods folder: they win over every archive", loose);
         if (!conflicts.empty()) log(L"mods: some mods change the same files (mods-state.txt has the counts)");
+        return true;
     }
 }

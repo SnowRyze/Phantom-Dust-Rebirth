@@ -17,6 +17,7 @@
 #include <winrt/Windows.ApplicationModel.Core.h>
 #include <winrt/Windows.UI.Core.h>
 #include <intrin.h>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <set>
@@ -26,11 +27,15 @@ namespace pdnet::gamepatches
 {
     namespace
     {
+        std::atomic<bool> g_titleReached{ false }; // past the title screen (skill packs load only after it)
         constexpr uint64_t kGhidraBase = 0x140000000;
 
         std::atomic<bool> g_theatre{ false }; // the Settings screen (menu 68) is showing the Theatre's film list
         std::atomic<bool> g_modsList{ false }; // the Settings screen is showing the Mods list (Conceptual; was Quick Join)
         void LeaveModList(); // (below)
+        std::atomic<bool> g_modsSwapped{ false }; // mods changed while the game runs: ReloadMapSlots (below) is due
+        void ReloadMapSlots();
+        void ModsLoadingTick(); // (below)
         std::atomic<uint8_t> g_bodyTags{ 0 }; // nametags on dead bodies wanted (the lobby host's setting)
         // What the game's nametag code reads (routines below), kept current by NametagColours: dead bodies keep their
         // tag only in Tag Team, and each other player's tag colour by match slot (ally / enemy, both ARGB twice).
@@ -746,6 +751,7 @@ namespace pdnet::gamepatches
         PushMenuFn g_pushMenu = nullptr; // the original functions (trampolines)
         PopMenuFn g_popMenu = nullptr;
         std::atomic<bool> g_editorFromLobby{ false };
+        bool g_noLobbyPreviewTold = false; // the lobby Lab's "no skill preview" line was logged this visit
         int32_t g_lobbyVariable2 = 0; // menu variable 2 as the lobby had it when its Arsenal Lab button was used
         void RestoreLobbyVariable2() { MenuVariables()[2] = g_lobbyVariable2; }
         // The lobby ended while its Arsenal editor was open (LobbyEnded): leaving the editor then opens livegterr, the
@@ -925,10 +931,20 @@ namespace pdnet::gamepatches
         // editor opened from the lobby (OpenLobbyArsenalEditor) sets 0 too, and back in the lobby it is 1 again.
         void SetLobbyAvailable(bool available)
         {
+            available = available && !mods::LobbyLoading(); // the lobby's mods are loading: the red hand stays on
             *reinterpret_cast<volatile int32_t*>(At(0x1405277c4)) = available ? 1 : 0;
             *reinterpret_cast<volatile int32_t*>(At(0x140594e90)) = 1;
             *reinterpret_cast<volatile int32_t*>(At(0x140594e94)) = 1;
         }
+        // Session command 62 (the lobby's script says available as its main window shows): not while its mods load.
+        int64_t (*g_lobbyStatus)(int32_t* args) = nullptr;
+        int64_t HookedLobbyStatus(int32_t* args)
+        {
+            if (!args || !args[0] || !mods::LobbyLoading()) return g_lobbyStatus(args);
+            int32_t held[8] = { 0 };
+            return g_lobbyStatus(held);
+        }
+
         // Back in the lobby from its Arsenal Lab: available again, but only once the skill preview's town session (see
         // SkillPreviewScene) has fully closed, so the host can't start the match on top of it.
         void LobbyAvailableAfterPreview();
@@ -1350,7 +1366,7 @@ namespace pdnet::gamepatches
         std::atomic<ULONGLONG> g_modRefusedAt{ 0 };
         constexpr char kNoSession[] = "Could not find a session.";
         constexpr char kTradeText[] = "You cannot join this game session because it is currently in a trade.";
-        constexpr char kModText[] = "This lobby uses mods. Restart the game\nto load them, then join again.";
+        constexpr char kModText[] = "This lobby uses mods. Join again soon,\nor restart the game first.";
         static_assert(sizeof(kModText) <= sizeof(kTradeText), "written over the trade message");
 
         std::set<uint32_t*> g_modSwapped; // the pushes ModMessageScript pointed at the modded-lobby message
@@ -1832,10 +1848,12 @@ namespace pdnet::gamepatches
         using GiveSkillsFn = void (*)(uint32_t mode, int from, int to, int count);
         using GiveCreditsFn = void (*)(uint32_t mode, int amount);
         using GiveCaseFn = void (*)(uint32_t mode, int schools);
-        constexpr int kSkillTarget = 80, kCreditTarget = 5000000, kCaseSchools = 2;
+        constexpr int kSkillTarget = 99, kCreditTarget = 5000000, kCaseSchools = 2, kLastSkillId = 600;
 
-        // Tops the active profile up, so pressing it again gives nothing more: every skill to 80 (catalog numbers 1-999,
-        // the internal id at 0x1404bcca0 + n*4, its count at *(save + 0x3a38) + id), credits to 5,000,000, and one
+        // Tops the active profile up, so pressing it again gives nothing more: every skill to 99 (catalog numbers 1-999,
+        // the internal id at 0x1404bcca0 + n*4, its count at *(save + 0x3a38) + id; then every internal id up to 600 the
+        // catalog doesn't have, so skill packs' skills are there even while their mod is off: the user, 2026-11-27),
+        // credits to 5,000,000, and one
         // 2-School Arsenal Case unless the profile already has one (cases: *(save + 0x10a*0x38), 100 bytes each,
         // count at save + 0x3a48, at most 16).
         void MaxOut()
@@ -1855,6 +1873,15 @@ namespace pdnet::gamepatches
                 give(mode, n, n, kSkillTarget - have);
                 ++skills;
             }
+            // Ids the loaded skill data doesn't list (skill packs' skills while their mod is off): their counts directly.
+            int direct = 0;
+            for (int id = 1; id <= kLastSkillId; ++id)
+            {
+                int8_t* counts = *reinterpret_cast<int8_t**>(save + 0x3a38);
+                if (!counts || counts[id] >= kSkillTarget) continue;
+                counts[id] = kSkillTarget;
+                ++direct;
+            }
             auto& credits = *reinterpret_cast<int32_t*>(At(0x14059a9d8));
             int before = credits;
             if (credits < kCreditTarget) reinterpret_cast<GiveCreditsFn>(At(0x14015bf90))(mode, kCreditTarget - credits);
@@ -1863,8 +1890,8 @@ namespace pdnet::gamepatches
             int cases = *reinterpret_cast<int32_t*>(save + 0x3a48);
             bool gaveCase = cases < 16;
             if (gaveCase) reinterpret_cast<GiveCaseFn>(At(0x14015c0e0))(mode, kCaseSchools);
-            Log(L"gamepatch: shop Max Credits & Skills (%s profile): %d skill(s) topped up to %d, credits %d -> %d, Arsenal Case %s",
-                mode == 2 ? L"multiplayer" : L"story", skills, kSkillTarget, before, credits, gaveCase ? L"given" : L"not given (16 cases)");
+            Log(L"gamepatch: shop Max Credits & Skills (%s profile): %d skill(s) topped up to %d (%d more ids up to %d directly), credits %d -> %d, Arsenal Case %s",
+                mode == 2 ? L"multiplayer" : L"story", skills, kSkillTarget, direct, kLastSkillId, before, credits, gaveCase ? L"given" : L"not given (16 cases)");
         }
         int64_t HookedStoreStart(int64_t* args)
         {
@@ -1891,7 +1918,7 @@ namespace pdnet::gamepatches
                     strcmp(pool + 1643, "$STORE_TITLE") != 0 || strcmp(pool + 1725, "$STORE_WAIT") != 0)
                     return 0;
                 const char label[] = "Max Credits & Skills";
-                const char hint[] = "Up to 5,000,000 credits, 80 of each skill, and an Arsenal Case.";
+                const char hint[] = "Up to 5,000,000 credits, 99 of each skill, and an Arsenal Case.";
                 static_assert(sizeof(label) + sizeof(hint) <= 1737 - 1643, "store texts too short");
                 memcpy(pool + 1643, label, sizeof(label));
                 memcpy(pool + 1643 + sizeof(label), hint, sizeof(hint));
@@ -2094,15 +2121,14 @@ namespace pdnet::gamepatches
         // Mods (Conceptual, mod loader step 4): the multiplayer menu's Mods item (was Quick Join) opens this same screen with
         // the mods as its rows, from LocalState\pdnet\mods-state.txt: what pdlaunch put in PDPL's mods folder at this game
         // start (launcher\modsync.cpp), in priority order (the top one wins when two change the same file). A turns the
-        // highlighted mod on or off; X picks it up, up / down then carry it, X puts it down; Y sorts (load_after /
-        // load_before first, then cosmetic mods above models, maps, skills and the rest); LB / RB turn pages. Leaving saves
-        // mods_order and mods_enabled to settings.ini, and pdlaunch applies them at the next game start (PDPL 1.2.2 can't be
-        // told to change its mods while the game runs). The player's own PDPL archives (RoamingState\mods) stay below the
-        // others in name order, as PDPL mounts them by name.
+        // highlighted mod on or off, Y checks for updates, LB / RB turn pages. The order is fixed (modsync.cpp: by the mods
+        // themselves, the same on every PC; the user, 2026-11-23). Leaving saves mods_order (the mods seen) and mods_enabled
+        // to settings.ini, and they're loaded at once (mods::ApplyLive) or at the next game start.
         constexpr int kModRows = 10;
         struct ModRow
         {
-            std::string id, source, name, version, author, online, problem, description, pluginFiles, warning;
+            std::string id, source, name, version, author, online, problem, description, pluginFiles, warning, sha, tag;
+            std::string archive, tags, category; // archive: ".zip" / ".7z" (empty: not downloaded); tags: mod-info.ini's tags=
             std::vector<std::string> touches, after, before;
             bool on = true, plugins = false;
             int files = 0;
@@ -2113,10 +2139,24 @@ namespace pdnet::gamepatches
         int g_looseFiles = 0;
         char g_modRow[kModRows][112];
         char g_modHint[kModRows][300];
-        int g_modRows = 0, g_modPage = 0, g_movingMod = -1;
+        int g_modRows = 0, g_modPage = 0;
         std::atomic<bool> g_modsDirty{ false };
         // \a2# A, \a3# B, \a5# Y (the lobby's "\a5#Invite"), \a4# X (the character select's X "Toggle Monsters").
-        const char* kModsBar = "\a8#Select  LB / RB Page \a2#On / Off \a580r\a4#Move \a5#Auto Sort \a3#Back";
+        const char* kModsBar = "\a8#Select \a2#On / Off \a580r\a5#Update \a3#Back";
+        const char* kModsPagesBar = "\a8#Select  LB / RB Page \a2#On / Off \a580r\a5#Update \a3#Back";
+        // The update check (CheckModUpdates): a live sync without any change of the player's. While it runs the list can't
+        // be changed; its result shows as every row's hint for 20 s (g_modNotice; game thread).
+        std::atomic<bool> g_checkingMods{ false }, g_checkDone{ false };
+        std::mutex g_checkLock;
+        mods::Live g_checkResult = mods::Live::Failed; // guarded by g_checkLock
+        std::string g_checkWhy;                        // "
+        std::map<std::string, std::pair<std::string, std::string>> g_checkBefore; // id -> sha, version (or tag) when it began
+        std::string g_modNotice;
+        ULONGLONG g_modNoticeUntil = 0;
+        bool g_catalogRead = true;                                             // mods-state.txt: the last sync read the catalog
+        std::vector<std::pair<std::string, std::string>> g_modsNotDownloaded; // id, why
+        std::string g_modsPending; // mods whose change waits for the next game start
+        std::map<std::string, int> g_modPreviewStrip; // mod id -> its preview's strip in map-previews.bin (mod-previews.txt)
 
         std::vector<std::string> SplitFields(const std::string& s, char sep) // empty fields kept
         {
@@ -2140,6 +2180,10 @@ namespace pdnet::gamepatches
             g_mods.clear();
             g_modOverlaps.clear();
             g_looseFiles = 0;
+            g_catalogRead = true;
+            g_modsNotDownloaded.clear();
+            g_modsPending.clear();
+            bool lobbys = false;
             std::ifstream in(LocalStatePath() + L"\\pdnet\\mods-state.txt", std::ios::binary);
             std::string line;
             while (std::getline(in, line))
@@ -2147,6 +2191,10 @@ namespace pdnet::gamepatches
                 if (!line.empty() && line.back() == '\r') line.pop_back();
                 auto f = SplitFields(line, '\t');
                 if (f[0] == "loose" && f.size() > 1) g_looseFiles = atoi(f[1].c_str());
+                else if (f[0] == "lobbystart") lobbys = true;
+                else if (f[0] == "catalog" && f.size() > 1) g_catalogRead = f[1] == "read";
+                else if (f[0] == "pending" && f.size() > 1) g_modsPending += (g_modsPending.empty() ? "" : ", ") + f[1];
+                else if (f[0] == "notdownloaded" && f.size() > 2) g_modsNotDownloaded.emplace_back(f[1], f[2]);
                 else if (f[0] == "conflict" && f.size() > 3) g_modOverlaps.emplace_back(f[1], f[2], atoi(f[3].c_str()));
                 else if (f[0] == "mod" && f.size() > 12)
                 {
@@ -2165,29 +2213,56 @@ namespace pdnet::gamepatches
                     if (f.size() > 13) m.after = SplitList(f[13]);
                     if (f.size() > 14) m.before = SplitList(f[14]);
                     if (f.size() > 15) m.description = f[15];
+                    if (f.size() > 16) m.sha = f[16];
+                    if (f.size() > 17) m.tag = f[17];
                     if (f.size() > 18) m.pluginFiles = f[18]; // plugin DLLs (step 8), ';'-separated
                     if (f.size() > 19) m.warning = f[19];
+                    if (f.size() > 21) m.tags = f[21];
+                    if (f.size() > 22) m.category = f[22];
+                    size_t dot = f[12].find_last_of('.');
+                    if (!f[12].empty() && dot != std::string::npos) m.archive = f[12].substr(dot + 1);
+                    for (auto* t : { &m.tags, &m.category })
+                        while (!t->empty() && (t->back() == ' ' || t->back() == '\r')) t->pop_back();
                     g_mods.push_back(std::move(m));
                 }
             }
-            Log(L"mods: list: %zu mod(s) from mods-state.txt", g_mods.size());
+            // The player's saved choices over it: changes that wait for the next start (mods-state.txt has what's loaded)
+            // would show as undone, and the next save would undo them. Not while a lobby's mods are in use.
+            if (!lobbys)
+            {
+                std::ifstream settings(LocalStatePath() + L"\\pdnet\\settings.ini", std::ios::binary);
+                std::vector<std::string> order, enabled;
+                bool haveEnabled = false;
+                while (std::getline(settings, line))
+                {
+                    if (!line.empty() && line.back() == '\r') line.pop_back();
+                    if (line.rfind("mods_order=", 0) == 0) order = SplitList(line.substr(11));
+                    else if (line.rfind("mods_enabled=", 0) == 0) enabled = SplitList(line.substr(13)), haveEnabled = true;
+                }
+                auto place = [&](const ModRow& m) { return std::find(order.begin(), order.end(), m.id) - order.begin(); };
+                if (haveEnabled)
+                    for (ModRow& m : g_mods)
+                        if (place(m) < static_cast<ptrdiff_t>(order.size())) m.on = std::find(enabled.begin(), enabled.end(), m.id) != enabled.end();
+            }
+            g_modPreviewStrip.clear();
+            std::ifstream previews(LocalStatePath() + L"\\pdnet\\mod-previews.txt", std::ios::binary);
+            while (std::getline(previews, line))
+            {
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                auto f = SplitFields(line, '\t');
+                if (f[0] == "preview" && f.size() > 2) g_modPreviewStrip[f[2]] = atoi(f[1].c_str());
+            }
+            Log(L"mods: list: %zu mod(s) from mods-state.txt, %zu preview(s)", g_mods.size(), g_modPreviewStrip.size());
         }
 
-        int ModPages() { return g_mods.empty() ? 1 : static_cast<int>((g_mods.size() + kModRows - 1) / kModRows); }
+        // Pages are as long as the rows the list opened with (a live update can add mods while it's open).
+        int ModPages() { return g_mods.empty() || g_modRows < 1 ? 1 : static_cast<int>((g_mods.size() + g_modRows - 1) / g_modRows); }
         int ModIndex(const std::string& id)
         {
             for (size_t i = 0; i < g_mods.size(); ++i)
                 if (g_mods[i].id == id) return static_cast<int>(i);
             return -1;
         }
-        int LastMovableMod()
-        {
-            int last = -1;
-            for (size_t i = 0; i < g_mods.size(); ++i)
-                if (g_mods[i].Movable()) last = static_cast<int>(i);
-            return last;
-        }
-
         // "Wins over X for 12 files" / "X wins for 3 files": with both on, the one higher in the list wins.
         std::string ModOverlapText(int i)
         {
@@ -2207,41 +2282,38 @@ namespace pdnet::gamepatches
             return text;
         }
 
+        bool ModNotDownloaded(const ModRow& m) { return m.source == "catalog" && m.problem.rfind("not downloaded", 0) == 0; }
+
         void FillModPage()
         {
             if (g_mods.empty())
             {
-                strcpy_s(g_modRow[0], "\a160wNo mods yet\f\a1#\a230c\f\a0#");
-                strcpy_s(g_modHint[0], "Put a .zip or .7z in LocalState\\pdnet\\mods (or PDPL's RoamingState\\mods), then start the game again.");
+                strcpy_s(g_modRow[0], "\a160wNo mods yet\f\a1#\a80c\f\a0#");
+                strcpy_s(g_modHint[0], GetTickCount64() < g_modNoticeUntil ? g_modNotice.substr(0, sizeof(g_modHint[0]) - 1).c_str() : "Put a .zip or .7z in LocalState\\pdnet\\mods (or PDPL's RoamingState\\mods), then start the game again.");
                 return;
             }
             char page[48] = "";
             if (ModPages() > 1) sprintf_s(page, " (page %d of %d: LB / RB)", g_modPage + 1, ModPages());
             for (int r = 0; r < g_modRows; ++r)
             {
-                size_t i = static_cast<size_t>(g_modPage) * kModRows + r;
+                size_t i = static_cast<size_t>(g_modPage) * g_modRows + r;
                 if (i >= g_mods.size())
                 {
                     g_modRow[r][0] = 0;
-                    strcpy_s(g_modHint[r], page);
+                    strcpy_s(g_modHint[r], (GetTickCount64() < g_modNoticeUntil ? g_modNotice + page : std::string(page)).substr(0, sizeof(g_modHint[r]) - 1).c_str());
                     continue;
                 }
                 const ModRow& m = g_mods[i];
-                bool notDownloaded = m.source == "catalog" && m.problem.rfind("not downloaded", 0) == 0;
-                const char* kind = notDownloaded ? "Download" : m.source == "pdpl" ? "PDPL" : m.online == "local" ? "Only you" : "Online";
-                _snprintf_s(g_modRow[r], _TRUNCATE, "\a160w%s[%s] %s\f\a1#\a230c%s %s\f\a0#", static_cast<int>(i) == g_movingMod ? "> " : "",
-                            m.on ? "x" : "  ", m.name.c_str(), m.version.c_str(), kind);
-                std::string hint = notDownloaded ? "From the mod catalog: " + m.name + "." : m.description.empty() ? m.name : m.description;
-                if (!m.author.empty()) hint += " By " + m.author + ".";
-                hint += ModOverlapText(static_cast<int>(i));
-                if (!m.pluginFiles.empty()) hint += " Contains code (" + m.pluginFiles + "): it runs inside the game.";
-                if (!m.warning.empty()) hint += " (" + m.warning + ")";
-                if (notDownloaded) hint += m.on ? " Downloads at the next game start." : " Turn it on and it downloads at the next game start.";
-                if (notDownloaded && m.problem != "not downloaded") hint += " (" + m.problem.substr(16) + ")"; // after "not downloaded: "
-                else if (!notDownloaded && !m.problem.empty()) hint += " (" + m.problem + ")";
-                if (!m.Movable()) hint += " PDPL folder: ordered by file name.";
-                if (static_cast<int>(i) == g_movingMod) hint += " Up / down to move, X to put it down.";
-                if (g_modsDirty) hint += "\nChanges apply at the next game start.";
+                bool notDownloaded = ModNotDownloaded(m);
+                // "Aquarium 0.6   < ON >": no tick box; a catalog mod reads Download until it's downloaded (the user, 2026-11-27).
+                // Field widths: name 160, arrow, value 120, arrow (the Settings rows' 230 would put the right arrow past
+                // the narrower list: the user's screenshot, 2026-11-27).
+                _snprintf_s(g_modRow[r], _TRUNCATE, "\a160w%s%s%s\f\a1#\a80c%s\f\a0#", m.name.c_str(), m.version.empty() ? "" : " ",
+                            m.version.c_str(), notDownloaded ? "Download" : m.on ? "ON" : "OFF");
+                // The mod's details are in the info panel on the right (DrawModInfo); the hint line keeps the rest.
+                std::string hint;
+                if (g_modsDirty) hint = mods::LiveAvailable() ? "Changes load when you leave this list." : "Changes apply at the next game start.";
+                if (GetTickCount64() < g_modNoticeUntil) hint = g_modNotice; // the update check's result
                 hint += page;
                 strcpy_s(g_modHint[r], hint.substr(0, sizeof(g_modHint[r]) - 1).c_str());
             }
@@ -2251,7 +2323,6 @@ namespace pdnet::gamepatches
         {
             LoadModList();
             g_modPage = 0;
-            g_movingMod = -1;
             g_modsDirty = false;
             g_modRows = g_mods.empty() ? 1 : (std::min)(kModRows, static_cast<int>(g_mods.size()));
             FillModPage();
@@ -2266,97 +2337,18 @@ namespace pdnet::gamepatches
             FillModPage();
         }
 
-        // The mod being carried goes to `target` (its place among the movable mods; the player's PDPL archives stay put).
-        void MoveModTo(size_t target)
-        {
-            int last = LastMovableMod();
-            if (g_movingMod < 0 || last < 0) return;
-            int to = (std::min)(static_cast<int>(target), last);
-            if (to == g_movingMod) return;
-            ModRow m = std::move(g_mods[g_movingMod]);
-            g_mods.erase(g_mods.begin() + g_movingMod);
-            g_mods.insert(g_mods.begin() + to, std::move(m));
-            g_movingMod = to;
-            g_modsDirty = true;
-            FillModPage();
-        }
-
-        void TurnModPage(int step, int row)
+        void TurnModPage(int step)
         {
             int pages = ModPages();
             if (pages <= 1) return;
             g_modPage = (g_modPage + step + pages) % pages;
-            if (g_movingMod >= 0 && row >= 0) MoveModTo(static_cast<size_t>(g_modPage) * kModRows + row); // carried along
-            FillModPage();
-        }
-
-        // Auto sort: cosmetic mods (only looks or sound, or "online": "local") at the top, then models / animation, maps,
-        // skills / text, and plugins / anything else at the bottom; load_after / load_before always kept ("load_after": X =
-        // my files win over X's, so I go above X). Ties by name. A loop in load_after / load_before keeps its current order.
-        int ModTier(const ModRow& m)
-        {
-            auto has = [&](const char* k) { return std::find(m.touches.begin(), m.touches.end(), k) != m.touches.end(); };
-            bool cosmetic = !m.touches.empty() && std::all_of(m.touches.begin(), m.touches.end(), [](const std::string& t) { return t == "ui" || t == "audio" || t == "shaders"; });
-            if (cosmetic || m.online == "local") return 0;
-            if (has("plugins") || has("other")) return 4;
-            if (has("skills") || has("text")) return 3;
-            if (has("maps")) return 2;
-            return 1;
-        }
-
-        void AutoSortMods()
-        {
-            std::vector<ModRow> movable, fixed;
-            for (auto& m : g_mods) (m.Movable() ? movable : fixed).push_back(m);
-            size_t n = movable.size();
-            std::vector<std::vector<size_t>> below(n); // below[a]: the mods a must be above
-            std::vector<int> above(n, 0);              // how many must be above each
-            auto index = [&](const std::string& id) { for (size_t i = 0; i < n; ++i) if (movable[i].id == id) return static_cast<int>(i); return -1; };
-            auto edge = [&](int a, int b) { if (a >= 0 && b >= 0 && a != b) { below[a].push_back(static_cast<size_t>(b)); ++above[b]; } };
-            for (size_t a = 0; a < n; ++a)
-            {
-                for (auto& id : movable[a].after) edge(static_cast<int>(a), index(id));
-                for (auto& id : movable[a].before) edge(index(id), static_cast<int>(a));
-            }
-            std::vector<bool> placed(n, false);
-            std::vector<ModRow> sorted;
-            auto lower = [](std::string s) { for (char& c : s) c = static_cast<char>(tolower(static_cast<unsigned char>(c))); return s; };
-            for (size_t done = 0; done < n; ++done)
-            {
-                int pick = -1;
-                for (size_t i = 0; i < n; ++i)
-                {
-                    if (placed[i] || above[i] > 0) continue;
-                    if (pick < 0 || std::make_pair(ModTier(movable[i]), lower(movable[i].name)) < std::make_pair(ModTier(movable[pick]), lower(movable[pick].name))) pick = static_cast<int>(i);
-                }
-                if (pick < 0) // a loop: the first unplaced one in the current order goes next
-                {
-                    for (size_t i = 0; i < n && pick < 0; ++i)
-                        if (!placed[i]) pick = static_cast<int>(i);
-                    movable[pick].problem = "load order loop";
-                    Log(L"mods menu: auto sort: load_after / load_before loop at %S", movable[pick].id.c_str());
-                }
-                placed[pick] = true;
-                for (size_t b : below[pick]) --above[b];
-                sorted.push_back(movable[pick]);
-            }
-            sorted.insert(sorted.end(), fixed.begin(), fixed.end());
-            bool changed = false;
-            for (size_t i = 0; i < sorted.size(); ++i) changed = changed || sorted[i].id != g_mods[i].id;
-            g_mods = std::move(sorted);
-            g_movingMod = -1;
-            if (changed) g_modsDirty = true;
-            std::string order;
-            for (auto& m : g_mods) order += (order.empty() ? "" : ", ") + m.id;
-            Log(L"mods menu: auto sort%s: %S", changed ? L"" : L" (no change)", order.c_str());
             FillModPage();
         }
 
         // Leaving the list (back, or any other way out): changes go to settings.ini for the next game start.
-        void LeaveModList()
+        bool SaveModList() // false: nothing to save
         {
-            g_movingMod = -1;
-            if (!g_modsDirty.exchange(false)) return;
+            if (!g_modsDirty.exchange(false)) return false;
             std::string order, enabled;
             for (auto& m : g_mods)
             {
@@ -2364,7 +2356,98 @@ namespace pdnet::gamepatches
                 if (m.on) enabled += (enabled.empty() ? "" : ",") + m.id;
             }
             SaveSettings({ { "mods_order", order }, { "mods_enabled", enabled } });
-            Log(L"mods menu: saved for the next game start - order %S; on: %S", order.c_str(), enabled.empty() ? "none" : enabled.c_str());
+            DeleteFileW((LocalStatePath() + L"\\pdnet\\lobby-mods.txt").c_str()); // the player's own list now, not a lobby's asked for earlier
+            Log(L"mods menu: saved - order %S; on: %S", order.c_str(), enabled.empty() ? "none" : enabled.c_str());
+            return true;
+        }
+
+        void ShowModNotice(const std::string& text)
+        {
+            g_modNotice = text;
+            g_modNoticeUntil = GetTickCount64() + 20000;
+            FillModPage();
+        }
+
+        // Y in the Mods list: pdlaunch reads the catalog again, downloads new releases of the mods that are on, and
+        // they load now if they can (the player's unsaved changes go with it). FinishModCheck shows what came of it.
+        void CheckModUpdates()
+        {
+            if (!mods::LiveAvailable())
+            {
+                ShowModNotice("Updates are checked at every game start (this PDPL can't change mods while the game runs).");
+                return;
+            }
+            if (g_checkingMods.exchange(true)) return;
+            SaveModList();
+            g_checkBefore.clear();
+            for (const ModRow& m : g_mods) g_checkBefore[m.id] = { m.sha, m.version.empty() ? m.tag : m.version };
+            Log(L"mods menu: checking for updates");
+            ShowModNotice("Checking for updates...");
+            g_modNoticeUntil = GetTickCount64() + 600000; // until it's done
+            std::thread([]
+            {
+                std::string why;
+                mods::Live result = mods::ApplyLive("update check", 600000, why);
+                {
+                    std::lock_guard guard(g_checkLock);
+                    g_checkResult = result;
+                    g_checkWhy = why;
+                }
+                g_checkDone = true;
+                g_checkingMods = false;
+            }).detach();
+        }
+
+        void FinishModCheck() // game thread, in the list
+        {
+            if (!g_checkDone.exchange(false)) return;
+            mods::Live result;
+            std::string why, text;
+            {
+                std::lock_guard guard(g_checkLock);
+                result = g_checkResult;
+                why = g_checkWhy;
+            }
+            auto add = [&](const std::string& s) { text += (text.empty() ? "" : " ") + s; };
+            auto list = [](std::string& to, const std::string& s) { to += (to.empty() ? "" : ", ") + s; };
+            if (result == mods::Live::Done)
+            {
+                LoadModList();
+                g_modPage = (std::min)(g_modPage, ModPages() - 1);
+                std::string updated, added, failed;
+                for (const ModRow& m : g_mods)
+                {
+                    const std::string& name = m.name.empty() ? m.id : m.name;
+                    auto old = g_checkBefore.find(m.id);
+                    std::string version = m.version.empty() ? m.tag : m.version;
+                    if (old == g_checkBefore.end()) list(added, name);
+                    else if (!m.sha.empty() && m.sha != old->second.first)
+                        list(updated, old->second.first.empty() ? name + " " + version + " (downloaded)" : old->second.second != version ? name + " " + old->second.second + " -> " + version : name);
+                }
+                for (const auto& [id, reason] : g_modsNotDownloaded) list(failed, id + " (" + reason + ")");
+                if (!updated.empty()) add("Updated: " + updated + ".");
+                if (!added.empty()) add("New in the list: " + added + ".");
+                if (!failed.empty()) add("Couldn't download: " + failed + ".");
+                if (!g_modsPending.empty()) add("At the next game start: " + g_modsPending + ".");
+                if (!g_catalogRead) add("The mod catalog couldn't be reached, so nothing new was found.");
+                if (text.empty()) text = "Everything is up to date.";
+            }
+            else if (result == mods::Live::Restart) text = "These change at the next game start: " + why + ".";
+            else text = "Couldn't check now: " + (why.empty() ? std::string("see pdlaunch.log") : why) + ".";
+            Log(L"mods menu: update check: %S", text.c_str());
+            ShowModNotice(text);
+        }
+
+        void LeaveModList()
+        {
+            if (!SaveModList()) return;
+            // Now, if PDPL can and nothing that loads only at start changed; else at the next start.
+            if (mods::LiveAvailable())
+                std::thread([]
+                {
+                    std::string why;
+                    mods::ApplyLive("the Mods list", 600000, why);
+                }).detach();
         }
 
         struct Colour { const char* name; uint32_t rgb; };
@@ -2384,7 +2467,6 @@ namespace pdnet::gamepatches
         Config g_settingsSaved;                     // the settings as they were then (restored when leaving unsaved)
         std::wstring g_typedName;
         std::mutex g_typedLock;
-
 
         std::string ColourName(uint32_t argb)
         {
@@ -2535,8 +2617,6 @@ namespace pdnet::gamepatches
             if (row != kName) g_settingsDirty = true;
             RefreshSettingRows();
         }
-
-
 
         // The Options screen's rows: Cross Play (1), Voice Chat (2), then pdnet's rows (3 on). Each row is one list
         // item "\a160w<label>\a1#\a230c<value>\a0#"; its draw callback (DRAW_OTHER) formats the item text, so pdnet's
@@ -2689,6 +2769,7 @@ namespace pdnet::gamepatches
         // Every 50 ms (MenuTextPatches): leaving the Settings screen with unsaved changes drops them.
         void SettingsTick()
         {
+            ModsLoadingTick();
             if (!InSettings()) g_confirmingSave = false;
             if (!InSettings() && g_modsDirty && GetTickCount64() - g_settingsOpenedAt > 1000) LeaveModList(); // the Mods list left some other way than back
             if (!InSettings() && GetTickCount64() - g_settingsOpenedAt > 1000 && (g_settingsDirty || g_typingName))
@@ -2800,9 +2881,88 @@ namespace pdnet::gamepatches
         int64_t CharacterSelectButtons(int64_t buttons); // (below)
         void DrawCharselPopup(int64_t* args);
 
+        // "Loading mods..." in the lobby while its mods load: drawn after SESSION INFO (window 3), the last window the lobby
+        // draws each frame, and up until they're loaded. Meanwhile the lobby's main window only takes B (leave); with its
+        // prompt open the pop-up makes room. The red hand is on throughout (HookedLobbyStatus).
+        constexpr int kLobbyMainWindow = 1, kLobbyInfoWindow = 3, kModsPopupWindow = 14;
+        bool ModsPopupUp()
+        {
+            int64_t manager = MenuManager();
+            return manager && mods::LobbyLoading() && CurrentMenu(manager) == kLobbyMenu && *reinterpret_cast<int16_t*>(manager + 0x10402) == kLobbyMainWindow;
+        }
+
+        void DrawModsPopup()
+        {
+            static ULONGLONG last = 0;
+            int64_t manager = MenuManager();
+            int16_t* current = reinterpret_cast<int16_t*>(manager + 0x10402);
+            int16_t was = *current;
+            auto cmd = [](uint64_t fn, int64_t a0, int64_t a1) { int64_t args[8] = { a0, a1 }; reinterpret_cast<MenuCommandFn>(At(fn))(args); };
+            if (GetTickCount64() - last > 500) // the window is the lobby's own again whenever it opens
+            {
+                cmd(0x140207cd0, kModsPopupWindow, 2);
+                cmd(0x140207d20, kPopupW, kPopupH);
+                cmd(0x140207d50, kPopupX, kPopupY);
+                cmd(0x140207d80, reinterpret_cast<int64_t>("MODS"), 0);
+                for (int i = 0; i < 3; ++i) cmd(0x140207e20, reinterpret_cast<int64_t>(""), 0);
+                *current = was;
+                Log(L"gamepatch: lobby: Loading mods pop-up shown (red hand on)");
+            }
+            last = GetTickCount64();
+            int64_t popup[8] = { kModsPopupWindow };
+            g_drawWindow(popup);
+            *reinterpret_cast<int64_t*>(manager + 0x10408) = reinterpret_cast<int64_t>(WindowAt(manager, kModsPopupWindow));
+            auto text = [](int x, int y, const char* s) { int64_t a[8] = { x, y, reinterpret_cast<int64_t>(s) }; reinterpret_cast<MenuCommandFn>(At(0x140207870))(a); };
+            static char lines[2][128];
+            std::string detail = mods::LobbyLoadingText();
+            size_t cut = detail.find('\n');
+            text(kPopupX, kPopupY + 12, "\a340cLoading mods...");
+            sprintf_s(lines[0], "\a340c%s", detail.substr(0, (std::min<size_t>)(cut, 100)).c_str());
+            sprintf_s(lines[1], "\a340c%s", cut != std::string::npos ? detail.substr(cut + 1, 100).c_str() : detail.empty() ? "B: leave" : "");
+            text(kPopupX, kPopupY + 36, lines[0]);
+            text(kPopupX, kPopupY + 58, lines[1]);
+            *reinterpret_cast<int64_t*>(manager + 0x10408) = 0;
+        }
+
+        // Every 50 ms: the red hand as loading begins and ends (in between, HookedLobbyStatus keeps it).
+        void ModsLoadingTick()
+        {
+            static bool was = false;
+            bool now = mods::LobbyLoading();
+            if (now == was) return;
+            was = now;
+            int64_t manager = MenuManager();
+            if (!manager || CurrentMenu(manager) != kLobbyMenu) return; // the lobby says it itself as it opens
+            if (now) SetLobbyAvailable(false);
+            else if (*reinterpret_cast<int16_t*>(manager + 0x10402) == kLobbyMainWindow) SetLobbyAvailable(true);
+            Log(L"gamepatch: lobby: red hand %s (mods %s)", now ? L"on" : L"off", now ? L"loading" : L"loaded");
+        }
+
+        // The Mods list (the user, 2026-11-27, with a picture of it): two columns, the list (MODS) 70 % wide on the left and
+        // an info panel 30 % on the right (then 60 / 40: the user, same evening), its title the highlighted mod's name, then its preview.png (if it has one), then
+        // "<name> <version> by <author>", "<type> <tags>" and its description. The Settings screen's list window (x 56,
+        // 470 wide) is made narrower each time it's drawn and the panel (window 13) is drawn after it (DrawModInfo).
+        constexpr int kModsLeft = 56, kModsTotalW = 528, kModsListW = 317, kModsGap = 8, kModInfoWindow = 13, kModInfoBottom = 440, kModInfoLines = 14;
+        void DrawModInfo(int16_t* list); // (below, with the sprite drawing)
+
         int64_t HookedDrawWindow(int64_t* args)
         {
+            int64_t mm = MenuManager();
+            if (args && mm && g_modsList && InSettings() && args[0] >= 0 && args[0] < 16 && args[0] != kModInfoWindow)
+            {
+                int16_t* list = WindowAt(mm, static_cast<int>(args[0]));
+                if (list[0] == kModsLeft && (list[2] == 470 || list[2] == kModsListW))
+                {
+                    static int told = 0;
+                    if (told++ < 2) Log(L"mods menu: list window %lld at %d,%d size %d x %d -> %d wide", args[0], list[0], list[1], list[2], list[3], kModsListW);
+                    list[2] = kModsListW;
+                    int64_t result = g_drawWindow(args);
+                    DrawModInfo(list);
+                    return result;
+                }
+            }
             int64_t result = g_drawWindow(args);
+            if (args && args[0] == kLobbyInfoWindow && ModsPopupUp()) { DrawModsPopup(); return result; }
             if (CurrentMenu(MenuManager()) == kCharacterMenu) { DrawCharselPopup(args); return result; }
             int64_t manager = MenuManager();
             if (!args || !g_confirmingSave || !InSettings() || !manager) return result;
@@ -2871,6 +3031,8 @@ namespace pdnet::gamepatches
         int64_t HookedButtons(int64_t* args)
         {
             int64_t buttons = g_buttons(args);
+            if (g_modsSwapped) ReloadMapSlots(); // a live mod change: the game's thread, in a menu
+            if (ModsPopupUp()) return buttons & 0x2020; // B only
             if ((!args || args[0] == 0) && CurrentMenu(MenuManager()) == kCharacterMenu) return CharacterSelectButtons(buttons);
             if (InSettings() && g_theatre && (!args || args[0] == 0))
             {
@@ -2913,54 +3075,47 @@ namespace pdnet::gamepatches
             if (InSettings() && g_modsList && (!args || args[0] == 0))
             {
                 // Each button acts once per press: the script reads the buttons several times a frame.
-                static bool held[5] = {}; // RB, LB, X, Y, A
+                static bool held[4] = {}; // RB, LB, A, Y
                 uint8_t keys[256];
                 bool haveKeys = KeysHeld(keys);
-                bool now[5] = {
+                bool now[4] = {
                     AnyPadHolds(0x800) || (haveKeys && (keys[VK_NEXT] || keys['E'])),  // RB, Page Down, E: next page
                     AnyPadHolds(0x400) || (haveKeys && (keys[VK_PRIOR] || keys['Q'])), // LB, Page Up, Q: previous page
-                    AnyPadHolds(0x10) || (haveKeys && keys['X']),                      // X: pick up / put down
-                    AnyPadHolds(0x20) || (haveKeys && keys['Y']),                      // Y: auto sort
                     (buttons & 0x1010) != 0,                                           // A: on / off
+                    AnyPadHolds(0x20) || (haveKeys && keys['Y']),                      // Y: check for updates
                 };
-                bool pressed[5];
-                for (int i = 0; i < 5; ++i) { pressed[i] = now[i] && !held[i]; held[i] = now[i]; }
+                bool pressed[4];
+                for (int i = 0; i < 4; ++i) { pressed[i] = now[i] && !held[i]; held[i] = now[i]; }
+                FinishModCheck();
+                static bool noticeShown = false; // an old notice gives the hints back
+                bool notice = GetTickCount64() < g_modNoticeUntil;
+                if (noticeShown && !notice) FillModPage();
+                noticeShown = notice;
                 int64_t manager = MenuManager();
                 int window = manager ? *reinterpret_cast<int16_t*>(manager + 0x10402) : -1;
                 int row = ListCursorRow(g_modRows); // the cursor (as in the Theatre)
-                size_t at = static_cast<size_t>(g_modPage) * kModRows + (row >= 0 ? row : 0);
+                size_t at = static_cast<size_t>(g_modPage) * g_modRows + (row >= 0 ? row : 0);
                 auto sound = [](int64_t which) { int64_t s[2] = { which, 0 }; reinterpret_cast<InputFn>(At(0x140261750))(s); };
-                if (g_movingMod >= 0 && row >= 0 && row < kModRows && static_cast<int>(at) != g_movingMod && at < g_mods.size()) MoveModTo(at); // carried with the cursor
                 if (pressed[0] || pressed[1])
                 {
                     sound(37);
-                    TurnModPage(pressed[0] ? 1 : -1, row);
+                    TurnModPage(pressed[0] ? 1 : -1);
                 }
-                if (pressed[4] && row >= 0 && at < g_mods.size())
+                if (g_checkingMods && (pressed[2] || pressed[3])) // the list stays as it is until the check is done
                 {
-                    sound(37);
-                    ToggleMod(at);
+                    sound(1);
+                    pressed[2] = pressed[3] = false;
+                }
+                if (pressed[3])
+                {
+                    sound(0);
+                    CheckModUpdates();
                 }
                 if (pressed[2] && row >= 0 && at < g_mods.size())
                 {
-                    if (g_movingMod >= 0)
-                    {
-                        Log(L"mods menu: %S put down at %d", g_mods[g_movingMod].id.c_str(), g_movingMod + 1);
-                        g_movingMod = -1;
-                        sound(0);
-                    }
-                    else if (g_mods[at].Movable())
-                    {
-                        g_movingMod = static_cast<int>(at);
-                        sound(0);
-                    }
-                    else sound(1); // the player's PDPL archives go by file name
-                    FillModPage();
-                }
-                if (pressed[3] && !g_mods.empty())
-                {
+                    g_modNoticeUntil = 0;
                     sound(37);
-                    AutoSortMods();
+                    ToggleMod(at);
                 }
                 return buttons & ~0x1010ll; // A is the list's, not the script's row action
             }
@@ -2994,7 +3149,7 @@ namespace pdnet::gamepatches
         bool CharacterSelectBar(const char* text, char* out, size_t size); // (below)
         int64_t HookedButtonBar(int64_t* args)
         {
-            const char* kSave = g_theatre ? kTheatreBar : g_modsList ? kModsBar : g_confirmingSave ? kConfirmBar : kNormalBar;
+            const char* kSave = g_theatre ? kTheatreBar : g_modsList ? (ModPages() > 1 ? kModsPagesBar : kModsBar) : g_confirmingSave ? kConfirmBar : kNormalBar;
             char text[64];
             if (args && args[0] == 1 && CopyString(reinterpret_cast<const char*>(args[1]), text, sizeof(text)) && strcmp(text, "LOADING") == 0 &&
                 CurrentMenu(MenuManager()) == kLobbyMenu && !g_matchLoadingSince)
@@ -3281,7 +3436,7 @@ namespace pdnet::gamepatches
             {
                 const MapSlot* slot = nullptr;
                 for (const MapSlot& s : g_mapSlots) if (s.entry == n) slot = &s;
-                if (n < now && !slot) continue; // the game's own entry
+                if (n < now && !slot) continue; // an entry that's there already
                 uint8_t* e = table + n * kStageEntrySize;
                 if (slot) sprintf_s(g_stageText[n][0], "%s", slot->name.substr(0, 47).c_str()), sprintf_s(g_stageText[n][1], "st%02d", n);
                 else sprintf_s(g_stageText[n][0], "%02d Dummy", n), sprintf_s(g_stageText[n][1], "%02d Dummy", n);
@@ -3318,6 +3473,7 @@ namespace pdnet::gamepatches
         // From HookedAddIdItem, after the game added a row (position = the row's index) to window.
         void AddMapSlotRows(int64_t* args, int window, int position)
         {
+            if (position == 0) ReloadMapSlots();
             if (g_mapSlots.empty() || CurrentMenu(MenuManager()) != kStageMenu || window < 0 || position < 0) return;
             if (position == 0) memset(g_mapRowSlot, -1, sizeof(g_mapRowSlot));
             if (args[0] != 108) return; // stage 8: the script's last row
@@ -3341,7 +3497,13 @@ namespace pdnet::gamepatches
         int64_t HookedStageQuery(int64_t* args)
         {
             if (args && args[0] == 0x39 && IsMapSlot(static_cast<int32_t>(args[1]))) return 1;
-            return g_stageQuery(args);
+            // A lobby's new map that this PC doesn't have (yet): its name (kinds 0x33 full, 0x34 short, 0x35 internal) reads
+            // "Modded map". The table has nothing there, and the lobby's SESSION INFO shows the map by its name.
+            if (args && args[0] >= 0x33 && args[0] <= 0x35)
+            {
+                int entry = static_cast<int32_t>(args[1]);
+                if (entry >= 30 && (entry >= *reinterpret_cast<int32_t*>(At(0x14050a5d0)) || entry >= 65 || !IsMapSlot(entry))) return reinterpret_cast<int64_t>("Modded map");
+            }            return g_stageQuery(args);
         }
 
         MenuCommandFn g_drawSheetSprite = nullptr;
@@ -3366,6 +3528,12 @@ namespace pdnet::gamepatches
                     __except (EXCEPTION_EXECUTE_HANDLER) { return g_drawSheetSprite(args); }
                     int64_t a[8] = { args[0], sprite, args[2], args[3] };
                     return g_drawSheetSprite(a);
+                }
+                if (k >= 0) // no picture of it here (yet): words in its place
+                {
+                    int64_t a[8] = { 48, 261 + 46, reinterpret_cast<int64_t>("\a254cModded map") };
+                    reinterpret_cast<MenuCommandFn>(At(0x140207870))(a);
+                    return 1;
                 }
             }
             return g_drawSheetSprite(args);
@@ -3398,6 +3566,7 @@ namespace pdnet::gamepatches
         QueueMapFileFn g_queueMapFile = nullptr;
         void HookedQueueMapFile(int64_t list, uint64_t* entry, uint64_t buffer)
         {
+            ReloadMapSlots();
             int map = *reinterpret_cast<int32_t*>(At(0x140530264));
             if (map >= 30 && map < 65 && g_mapFiles[map][0].name)
             {
@@ -3414,10 +3583,13 @@ namespace pdnet::gamepatches
             g_queueMapFile(list, entry, buffer);
         }
 
-        void MapSlots()
+        // map-slots.txt -> g_mapSlots and the map files' names (start-up, and on the game's thread after a live change).
+        void LoadMapSlots()
         {
+            g_mapSlots.clear();
+            g_mapWindow = -1;
             memset(g_mapRowSlot, -1, sizeof(g_mapRowSlot));
-            if (!GetModuleHandleW(L"pd_loader_core.dll")) return; // no PDPL: the game has its own stage list
+            for (auto& files : g_mapFiles) files[0].name = files[1].name = nullptr;
             std::ifstream in(LocalStatePath() + L"\\pdnet\\map-slots.txt", std::ios::binary);
             std::string line;
             while (std::getline(in, line))
@@ -3432,7 +3604,40 @@ namespace pdnet::gamepatches
                     g_mapSlots.push_back({ entry, sprite, name.empty() ? "Map " + std::to_string(entry) : name });
                 }
             }
-            if (g_mapSlots.empty()) return;
+            for (const MapSlot& s : g_mapSlots)
+                for (int f = 0; f < 2; ++f)
+                {
+                    sprintf_s(g_mapFileNames[s.entry][f], "st%02d.%s", s.entry, f ? "dat" : "alr");
+                    g_mapFiles[s.entry][f].name = g_mapFileNames[s.entry][f];
+                }
+        }
+
+        // A live change (mods::ApplyLive): applied on the game's thread, before anything uses the slots.
+        std::atomic<uint32_t> g_mnetGeneration{ 1 }; // pdnet's MNet.alr copy is made again for each (the map previews)
+        void ReloadMapSlots()
+        {
+            if (!g_modsSwapped.exchange(false) || !g_addIdItem || !g_queueMapFile) return;
+            g_mapPreviewSprite = -1; // until the game loads MNET again, with the new previews
+            ++g_mnetGeneration;
+            LoadMapSlots();
+            // The slots that went away: their entries stay (the table can't get shorter under the game) but aren't
+            // multiplayer maps any more; the others get their names again.
+            int count = *reinterpret_cast<int32_t*>(At(0x14050a5d0));
+            for (int n = 30; n < count && n < 65; ++n)
+            {
+                uint8_t* e = At(0x140509ba0) + n * kStageEntrySize;
+                *reinterpret_cast<int32_t*>(e + 0x20) = 0;
+            }
+            EnsureStageEntries(L"live change");
+            Log(L"gamepatch: map picker: %zu new map(s) after the live change", g_mapSlots.size());
+        }
+
+        void MapSlots()
+        {
+            memset(g_mapRowSlot, -1, sizeof(g_mapRowSlot));
+            if (!GetModuleHandleW(L"pd_loader_core.dll")) return; // no PDPL: the game has its own stage list
+            LoadMapSlots();
+            if (g_mapSlots.empty() && !mods::LiveAvailable()) return; // (live: maps can come later, so the hooks go in now)
             int count = *reinterpret_cast<int32_t*>(At(0x14050a5d0));
             if (!g_addIdItem)
             {
@@ -3443,12 +3648,6 @@ namespace pdnet::gamepatches
             bool hooks = WrapCommand<MenuCommandFn>(0x1403eefe0 + 87 * 8, 0x140208340, &HookedStageQuery, g_stageQuery, L"map picker stage query") &&
                          WrapCommand<MenuCommandFn>(0x1403eefe0 + 18 * 8, 0x140207730, &HookedDrawSheetSprite, g_drawSheetSprite, L"map picker preview") &&
                          WrapCommand<SessionCommandFn>(0x1403f1150 + 40 * 8, 0x140213c00, &HookedStagePick, g_stagePick, L"map picker pick");
-            for (const MapSlot& s : g_mapSlots)
-                for (int f = 0; f < 2; ++f)
-                {
-                    sprintf_s(g_mapFileNames[s.entry][f], "st%02d.%s", s.entry, f ? "dat" : "alr");
-                    g_mapFiles[s.entry][f].name = g_mapFileNames[s.entry][f];
-                }
             // mov [rsp+8], rbx / mov eax, [rdx+8] (the next instruction is RIP-relative)
             std::vector<uint8_t> start = { 0x48, 0x89, 0x5C, 0x24, 0x08, 0x8B, 0x42, 0x08 };
             g_queueMapFile = reinterpret_cast<QueueMapFileFn>(InlineHookBytes(0x14021ab70, start, start, reinterpret_cast<void*>(&HookedQueueMapFile), L"map load files"));
@@ -4280,6 +4479,8 @@ namespace pdnet::gamepatches
                             fclose(f);
                         }
                         pdpl::TitleReached(); // the mod loader's safe mode: this start got past the title screen
+                        // skill packs may load from 1 s after this (SkillPackLoader; the user, 2026-11-28)
+                        if (!g_titleReached) std::thread([] { Sleep(1000); g_titleReached = true; Log(L"gamepatch: skill packs: past the title screen - they may load now"); }).detach();
                     }
                     else DeleteFileW(path.c_str());
                     Log(L"gamepatch: %s (menu %d): start-up volume %s", past ? L"past the title screen" : L"back on the title screen", menu, past ? L"ends" : L"again");
@@ -4309,7 +4510,7 @@ namespace pdnet::gamepatches
                 modTag = row >= 0 ? mods::SearchResultTag(static_cast<size_t>(row)) : std::string();
             }
             // Mods: "(Unrated, 2 mods)"; ", restart to join" when they aren't this start's (joining sets them up for the next).
-            const char* restart = !inLobby && mods::Differs(modTag) ? ", restart to join" : "";
+            const char* restart = !inLobby && mods::Differs(modTag) ? (mods::LiveAvailable() ? ", loaded on joining" : ", restart to join") : "";
             if (!modTag.empty())
             {
                 size_t n = mods::Count(modTag);
@@ -4785,7 +4986,6 @@ namespace pdnet::gamepatches
 
         bool CharacterSelectAdvanced() { return g_charselAdvanced; }
 
-
         // The sprite a grid place (sprite 38-48) shows now.
         int ShownAt(int place, int what)
         {
@@ -4861,6 +5061,108 @@ namespace pdnet::gamepatches
             uint32_t frame = list == g_handles ? g_ownFrames[0] : 0;
             if (frame)
                 DrawHandle(frame, kGridX + (cursor % kGridColumns) * kGridPitchX - 1, kGridY + (cursor / kGridColumns) * kGridPitchY - 1, kGridScale, 0xffffffff);
+        }
+
+        bool SetSpriteRect(int16_t* rect, int16_t x, int16_t y, int16_t w, int16_t h)
+        {
+            __try { rect[0] = x, rect[1] = y, rect[2] = w, rect[3] = h; return true; }
+            __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        }
+
+        // The Mods list's info panel (see kModsListW): window kModInfoWindow, set up again when the highlighted mod changes
+        // (its title is the mod's name) or every 0.5 s (the script can take the window back), drawn after the list.
+        void DrawModInfo(int16_t* list)
+        {
+            int64_t manager = MenuManager();
+            if (!manager || !g_drawWindow) return;
+            // The panel's own height: from the list's top down to the bottom of the screen's picture (the user: full height).
+            int x = kModsLeft + kModsListW + kModsGap, y = list[1], w = kModsTotalW - kModsListW - kModsGap, h = (std::max)(120, kModInfoBottom - y);
+            int row = ListCursorRow(g_modRows);
+            size_t at = static_cast<size_t>(g_modPage) * g_modRows + (row >= 0 ? row : 0);
+            const ModRow* m = at < g_mods.size() ? &g_mods[at] : nullptr;
+            static char title[64];
+            static ULONGLONG last = 0;
+            static std::string shown;
+            std::string name = m ? (m->name.empty() ? m->id : m->name) : "MODS";
+            if (GetTickCount64() - last > 500 || name != shown)
+            {
+                std::string upper = name;
+                for (char& c : upper) c = static_cast<char>(toupper(static_cast<unsigned char>(c)));
+                strcpy_s(title, upper.substr(0, sizeof(title) - 1).c_str());
+                int16_t* current = reinterpret_cast<int16_t*>(manager + 0x10402);
+                int16_t was = *current;
+                auto cmd = [](uint64_t fn, int64_t a0, int64_t a1) { int64_t a[8] = { a0, a1 }; reinterpret_cast<MenuCommandFn>(At(fn))(a); };
+                // The list's own window type (+8, FUN_140246640's second argument: the drawing functions in the table
+                // at 0x1402dcaf0), so the panel looks like the list, title bar and all (type 2 left its title out).
+                cmd(0x140207cd0, kModInfoWindow, list[4]);
+                cmd(0x140207d20, w, h);
+                cmd(0x140207d50, x, y);
+                cmd(0x140207d80, reinterpret_cast<int64_t>(title), 0);
+                // Empty lines: a window is as high as its lines (with none it was only its title bar's edge, no title).
+                for (int i = 0; i < kModInfoLines; ++i) cmd(0x140207e20, reinterpret_cast<int64_t>(""), 0);
+                *current = was;
+                if (shown.empty()) Log(L"mods menu: info panel (window %d, type %d) at %d,%d size %d x %d", kModInfoWindow, list[4], x, y, w, h);
+                shown = name;
+            }
+            last = GetTickCount64();
+            // No highlighted line in the panel (the list's window type draws its cursor row red): cursor (+0x12) on none.
+            WindowAt(manager, kModInfoWindow)[0x12 / 2] = -1;
+            int64_t panel[8] = { kModInfoWindow };
+            g_drawWindow(panel);
+            if (!m) return;
+            *reinterpret_cast<int64_t*>(manager + 0x10408) = reinterpret_cast<int64_t>(WindowAt(manager, kModInfoWindow));
+            int top = y + 40, pad = 8; // below the title bar
+            // The preview: the strip on map-previews.bin's sheet (MNET's map preview sprite), scaled to the panel's width.
+            auto strip = g_modPreviewStrip.find(m->id);
+            uint32_t* handles = strip != g_modPreviewStrip.end() && g_mapPreviewSprite >= 0 ? MnetHandles() : nullptr;
+            int16_t* rect = handles ? SpriteRect(handles[g_mapPreviewSprite]) : nullptr;
+            static int toldPreview = 0;
+            if (strip != g_modPreviewStrip.end() && !rect && toldPreview++ < 2)
+                Log(L"mods menu: %S's preview not drawn (%s)", m->id.c_str(), g_mapPreviewSprite < 0 ? L"no preview sprite in MNET" : L"MNET not loaded here");
+            if (rect)
+            {
+                float scale = static_cast<float>(w - 2 * pad) / 254.0f;
+                if (SetSpriteRect(rect, static_cast<int16_t>(strip->second / 9 * 256), static_cast<int16_t>(strip->second % 9 * 114), 254, 112))
+                {
+                    DrawHandle(handles[g_mapPreviewSprite], x + pad, top, scale, 0xffffffff);
+                    top += static_cast<int>(112 * scale) + 8;
+                }
+            }
+            // The lines, wrapped to the panel (about 8 px a letter), as many as fit.
+            static char lines[16][96];
+            int count = 0, perLine = (std::max)(8, (w - 2 * pad) / 8), maxLines = (std::min)(16, (y + h - 12 - top) / 20);
+            auto add = [&](const std::string& text)
+            {
+                std::string rest = text;
+                while (!rest.empty() && count < maxLines)
+                {
+                    size_t cut = rest.size() <= static_cast<size_t>(perLine) ? rest.size() : rest.rfind(' ', perLine);
+                    if (cut == std::string::npos || cut == 0) cut = (std::min)(rest.size(), static_cast<size_t>(perLine));
+                    strcpy_s(lines[count++], rest.substr(0, (std::min<size_t>)(cut, 95)).c_str());
+                    rest = rest.substr(cut);
+                    while (!rest.empty() && rest[0] == ' ') rest.erase(0, 1);
+                }
+            };
+            bool notDownloaded = ModNotDownloaded(*m);
+            add(name + (m->version.empty() ? "" : " " + m->version) + (m->author.empty() ? "" : " by " + m->author));
+            std::string type = m->source == "pdpl" ? "PDPL mod" : "Classic mod";
+            type += notDownloaded ? " (download)" : m->archive.empty() ? "" : " (" + m->archive + ")";
+            std::string tags = m->tags;
+            for (size_t c = tags.find(','); c != std::string::npos; c = tags.find(',', c + 2)) tags.replace(c, 1, ", ");
+            add(type + (tags.empty() ? "" : " " + tags));
+            if (!m->description.empty()) add(m->description);
+            std::string more; // ("Wins over ...": not wanted here, the user)
+            if (!m->pluginFiles.empty()) more += " Contains code (" + m->pluginFiles + "): it runs inside the game.";
+            if (!m->warning.empty()) more += " (" + m->warning + ")";
+            if (notDownloaded) more += mods::LiveAvailable() ? (m->on ? " Downloads when you leave this list." : " Turn it on and it downloads when you leave this list.")
+                                                             : (m->on ? " Downloads at the next game start." : " Turn it on and it downloads at the next game start.");
+            if (notDownloaded && m->problem != "not downloaded") more += " (" + m->problem.substr(16) + ")";
+            else if (!notDownloaded && !m->problem.empty()) more += " (" + m->problem + ")";
+            while (!more.empty() && more[0] == ' ') more.erase(0, 1);
+            if (!more.empty()) add(more);
+            auto text = [](int tx, int ty, const char* t) { int64_t a[8] = { tx, ty, reinterpret_cast<int64_t>(t) }; reinterpret_cast<MenuCommandFn>(At(0x140207870))(a); };
+            for (int i = 0; i < count; ++i) text(x + pad, top + i * 20, lines[i]);
+            *reinterpret_cast<int64_t*>(manager + 0x10408) = 0;
         }
 
         int64_t CharacterSelectSprite(int64_t* args)
@@ -5200,11 +5502,12 @@ namespace pdnet::gamepatches
         WindowInputFn g_windowInput = nullptr;
         int64_t HookedWindowInput(void* window)
         {
-            if (!g_charselAdvanced || !window || CurrentMenu(MenuManager()) != kCharacterMenu) return g_windowInput(window);
+            bool loading = window && ModsPopupUp() && window == WindowAt(MenuManager(), kLobbyMainWindow); // the Loading mods pop-up: B only
+            if (!loading && (!g_charselAdvanced || !window || CurrentMenu(MenuManager()) != kCharacterMenu)) return g_windowInput(window);
             uint32_t* pads = reinterpret_cast<uint32_t*>(At(0x14059b800));
             uint32_t saved[4][3];
             for (int p = 0; p < 4; ++p)
-                for (int w = 0; w < 3; ++w) saved[p][w] = pads[p * 13 + w], pads[p * 13 + w] = 0;
+                for (int w = 0; w < 3; ++w) saved[p][w] = pads[p * 13 + w], pads[p * 13 + w] &= loading ? 0x2020u : 0u;
             int64_t result = g_windowInput(window);
             for (int p = 0; p < 4; ++p)
                 for (int w = 0; w < 3; ++w) pads[p * 13 + w] = saved[p][w];
@@ -5430,6 +5733,7 @@ namespace pdnet::gamepatches
         if (!g_pushMenu || current != kLobbyMenu) return false;
         Log(L"menu: invite button in the lobby - opening the Arsenal Lab (red hand on until back in the lobby)");
         g_editorFromLobby = true;
+        g_noLobbyPreviewTold = false; // logged once per visit
         g_lobbyEndedInEditor = false;
         SetLobbyAvailable(false); // like the lobby's own menus: the match can't start while this player is in the Lab
         // The lobby's script uses variable 0 too (0 or 1), so only a value with no list behind it is changed (see
@@ -5615,7 +5919,6 @@ namespace pdnet::gamepatches
             }
             return true;
         }
-
 
         // Character select portraits (2026-11-20, the user's art; tools\charsel\make_portraits.py). The character select
         // (livecharasel, menu 46) draws a 134 x 96 portrait with menu command 95 from MNET (Assets\Data\menu\MNet.alr,
@@ -5932,7 +6235,6 @@ namespace pdnet::gamepatches
             }
             return ok;
         }
-
 
         // Character variants (variants.h; the Advanced list, docs/CHARACTER_SELECT.md). A picked variant plays as a
         // "carrier": a charaset record the normal lists don't offer, one per lobby slot, so every PC can tell whose
@@ -6515,16 +6817,21 @@ namespace pdnet::gamepatches
             }
             if (n > 14 && _wcsicmp(name + n - 13, L"menu\\MNet.alr") == 0 && (name[n - 14] == L'/' || name[n - 14] == L'\\') && (GetConfig().charselPortraits || MapPreviewsWanted()))
             {
-                static std::once_flag once;
+                // Made once, and again after a live mod change (the map previews are in it).
+                static std::mutex making;
                 static std::wstring copy;
-                std::call_once(once, [name, n]
+                static uint32_t made = 0;
+                std::lock_guard one(making);
+                if (uint32_t generation = g_mnetGeneration; made != generation)
                 {
+                    made = generation;
+                    copy.clear();
                     // the game's data folder as it names it (for variant builds before any player file is opened)
                     g_dataPrefix = std::wstring(name, name + n - 13);
                     Log(L"variants: data folder '%s'", g_dataPrefix.c_str());
                     std::wstring path = LocalStatePath() + L"\\pdnet\\MNet.alr";
                     if (MakeMnetCopy(name, path)) copy = path;
-                });
+                }
                 if (!copy.empty()) return g_createFile2(copy.c_str(), access, share, disposition, params);
             }
             // debug_menu=on (developer copies): the debug menu's script is menu 2's menu1_en.ssb; a copy that has it as
@@ -7055,6 +7362,178 @@ namespace pdnet::gamepatches
             return data;
         }
 
+        // Set when the title storage reported 'not found' for gsdata_<lang>.dat (SkillDataNotStored): the game then keeps
+        // the file's data and never applies a stored copy (0x1403dd465 stays 0), which the mod step waited for. Seen on
+        // the user's PC (2026-11-27, Experimental 210): every start "title storage global 'gsdata_en.dat' -> no local
+        // copy", "skill data loaded (the file)" and nothing after, so Ashes2Dust's skill pack (built fine by pdlaunch into
+        // mod-skills, 106 slots) never reached the game.
+        std::atomic<bool> g_skillDataNotStored{ false };
+        std::atomic<int> g_skillReload{ 0 }; // bumped by every live mod change (ModsSwapped): SkillDataGuard puts skill data in again
+
+        // The whole animation profile table (752 x 0x72 at 0x1404e024c), to put the game's own back when mods go off.
+        constexpr size_t kProfilesSize = 752 * 0x72;
+        bool CopyProfiles(uint8_t* to, const uint8_t* from)
+        {
+            __try { memcpy(to, from, kProfilesSize); return true; }
+            __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        }
+        std::vector<uint8_t> ReadProfiles()
+        {
+            std::vector<uint8_t> out(kProfilesSize);
+            if (!CopyProfiles(out.data(), At(0x1404e024c))) out.clear();
+            return out;
+        }
+        void WriteProfiles(const uint8_t* from) { CopyProfiles(At(0x1404e024c), from); }
+
+        // Skill packs (.sp4) go in through SkillEditor's PDPL plugin (skill_loader.dll, github.com/Torphedo/SkillEditor,
+        // skill_plugin), not pdnet's own code (the user, 2026-11-27): its console command "load <file>" writes a pack
+        // into the game's skill data and animation profiles, as SkillEditor's --install does from outside. pdlaunch puts
+        // the packs of the mods that are on in mod-skills\packs and lists them in packs.txt, lowest mod first. The
+        // command is found through pd_loader_core.dll's plugin_get_command_func (the kit's 1.2.2 MinGW build exports it). The plugin also sets
+        // the usable skills (the skill data's +0x14) from 374 to 500 and owns 100 of every skill when the game loads its
+        // skill data, so pdnet doesn't change that limit itself.
+        using PdplCommand = int(__cdecl*)(int argc, char** argv);
+        using PdplGetCommand = PdplCommand(__cdecl*)(const char* name);
+        int RunPluginCommand(PdplCommand cmd, int argc, char** argv)
+        {
+            __try { return cmd(argc, argv); }
+            __except (EXCEPTION_EXECUTE_HANDLER) { return -1000; }
+        }
+        // Returns how many packs were loaded; -1 when there are packs but the plugin's command isn't there.
+        int LoadSkillPacks(bool tell = true)
+        {
+            std::ifstream in(LocalStatePath() + L"\\pdnet\\mod-skills\\packs.txt");
+            std::vector<std::string> packs;
+            for (std::string line; std::getline(in, line);)
+            {
+                while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+                if (!line.empty()) packs.push_back(line);
+            }
+            if (packs.empty()) return 0;
+            HMODULE pdpl = GetModuleHandleW(L"pd_loader_core.dll");
+            auto get = pdpl ? reinterpret_cast<PdplGetCommand>(GetProcAddress(pdpl, "plugin_get_command_func")) : nullptr;
+            // PDPL keys commands as "<module>!<command>" (command_register): the plugin's is skill_loader!load.
+            PdplCommand load = get ? get("skill_loader!load") : nullptr;
+            if (!load && get) load = get("load");
+            if (!load)
+            {
+                if (tell) Log(L"gamepatch: skill packs: %zu waiting, but %s - not loaded", packs.size(),
+                    !pdpl ? L"PDPL isn't loaded" : !get ? L"this pd_loader_core.dll has no plugin_get_command_func (needs PDPL 1.2.0 or newer)"
+                          : L"SkillEditor's plugin (skill_loader.dll) isn't loaded (yet): no skill_loader!load command - trying again for 30 s");
+                return -1;
+            }
+            int loaded = 0;
+            for (auto& path : packs)
+            {
+                char name[] = "load";
+                char* argv[] = { name, path.data(), nullptr };
+                int result = RunPluginCommand(load, 2, argv);
+                Log(L"gamepatch: skill packs: load %S -> %d", path.c_str(), result);
+                if (result == 0) ++loaded;
+            }
+            return loaded;
+        }
+
+        // After the game has loaded its skill data (0x140509b90 set) and again whenever it loads it anew (that flag
+        // set again, or the stored copy applied: 0x1403dd465 set), the plugin loads the skill packs (LoadSkillPacks,
+        // packs.txt). Its command can come a moment late: tried for 30 s. Nothing else: no copies, no putting back.
+        void SkillPackLoader()
+        {
+            std::thread([]
+            {
+                bool wasLoaded = false, wasApplied = false, told = false;
+                int seenSwap = g_skillReload.load();
+                // The game's own skill data and animation profiles, copied in full right before the first pack goes in
+                // after each time the game loads them (fresh = the next load copies them anew). A live mod change puts
+                // them back in full, then the packs still on go in again: that's how a skill mod is turned off (the
+                // user, 2026-11-28). In full, never byte by byte: the old guard's partial put-back mixed the game's
+                // text references with a pack's (every name scrambled).
+                std::vector<uint8_t> stockData, stockProfiles;
+                bool fresh = true;
+                std::string lastPacks;      // packs.txt as last loaded
+                bool restore = false;       // a live change: put the game's own back first
+                ULONGLONG due = 0, giveUp = 0;
+                for (;;)
+                {
+                    Sleep(200);
+                    bool loaded = *reinterpret_cast<volatile int32_t*>(At(0x140509b90)) != 0;
+                    bool applied = *reinterpret_cast<volatile uint8_t*>(At(0x1403dd465)) != 0;
+                    if ((loaded && !wasLoaded) || (applied && !wasApplied))
+                    {
+                        due = GetTickCount64() + 400; // let the game finish writing it
+                        giveUp = due + 30000;
+                        told = false;
+                        fresh = true;   // the game's own data again: copy it before the packs
+                        restore = false;
+                        Log(L"gamepatch: skill packs: the game %s - loading them in a moment", applied && !wasApplied ? L"applied its stored skill data" : L"loaded its skill data");
+                    }
+                    // A live mod change done in the Mods menu (ModsSwapped; pdlaunch has downloaded the mods and written
+                    // packs.txt by then): the packs that are on now, 1 s later (the user, 2026-11-28).
+                    if (g_skillReload.load() != seenSwap)
+                    {
+                        seenSwap = g_skillReload.load();
+                        due = GetTickCount64() + 1000;
+                        giveUp = due + 30000;
+                        told = false;
+                        restore = true;
+                        Log(L"gamepatch: skill packs: mods changed - loading the packs that are on in 1 s");
+                    }
+                    wasLoaded = loaded;
+                    wasApplied = applied;
+                    // Not before the title screen has been passed: loading them while the game was still starting up
+                    // (0.8 s after its skill data) crashed it (2026-11-28); SkillEditor's own install, done from the
+                    // menus, never did. Then 1 s later, the game settled.
+                    if (!due || GetTickCount64() < due) continue;
+                    if (!g_titleReached) { due = GetTickCount64() + 200; giveUp = due + 30000; continue; }
+                    std::string packList;
+                    {
+                        std::ifstream in(LocalStatePath() + L"\\pdnet\\mod-skills\\packs.txt", std::ios::binary);
+                        packList.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+                    }
+                    uint8_t* block = At(0x1404c5240);
+                    if (restore)
+                    {
+                        restore = false;
+                        if (packList == lastPacks) { due = 0; continue; } // no skill mod changed
+                        if (!stockData.empty())
+                        {
+                            memcpy(block, stockData.data(), kSkillDataSize);
+                            if (!stockProfiles.empty()) WriteProfiles(stockProfiles.data());
+                            Log(L"gamepatch: skill packs: the game's own skill data put back (usable skills %u)", *reinterpret_cast<uint32_t*>(block + 0x14));
+                        }
+                        else if (!lastPacks.empty())
+                            Log(L"gamepatch: skill packs: no copy of the game's own skill data - the packs that were on stay until the next start");
+                    }
+                    if (fresh && !packList.empty())
+                    {
+                        stockData.assign(block, block + kSkillDataSize);
+                        // the animation profiles only once: the game's reloads may not reset them (a copy taken later
+                        // could hold a pack's)
+                        if (stockProfiles.empty()) stockProfiles = ReadProfiles();
+                        fresh = false;
+                        Log(L"gamepatch: skill packs: the game's own skill data copied (to put back when a skill mod is turned off)");
+                    }
+                    lastPacks = packList;
+                    int packs = LoadSkillPacks(!told); // "waiting for the plugin" said once
+                    told = true;
+                    if (packs > 0)
+                    {
+                        // The usable skills (the skill data's +0x14: 374 in the game) to 500, as the plugin's own hook did
+                        // before its command-only build (2026-11-28): skills past 374 would be blocked.
+                        auto* limit = reinterpret_cast<volatile uint32_t*>(At(0x1404c5240 + 0x14));
+                        if (*limit == 374) { *limit = 500; Log(L"gamepatch: skill packs: usable skills 374 -> 500"); }
+                    }
+                    if (packs >= 0) due = 0; // loaded (or none to load)
+                    else if (GetTickCount64() > giveUp)
+                    {
+                        due = 0;
+                        Log(L"gamepatch: skill packs: SkillEditor's plugin never registered its load command (30 s; skill_loader.dll %s) - skill packs not loaded",
+                            GetModuleHandleW(L"skill_loader.dll") ? L"is in the game" : L"isn't in the game as a DLL");
+                    }
+                }
+            }).detach();
+        }
+
         void SkillDataGuard()
         {
             std::thread([]
@@ -7064,10 +7543,68 @@ namespace pdnet::gamepatches
                 bool stockHasStored = false; // the stored copy is in `stock`
                 bool modTried = false;       // a mod's skill data has been looked for (once the stored copy is in)
                 int lastMenu = -1;
+                int seenReload = 0;               // g_skillReload when the mods' skill data was last put in
+                std::vector<uint8_t> stockProfiles; // the game's own animation profiles, from before the mods'
+                // The mods' skill data (LocalState\pdnet\mod-skills, from pdlaunch) over the block. False: none is on.
+                ULONGLONG packsWaiting = 0; // skill packs wait for the plugin's command until then (0: none waiting)
+                bool packsLoaded = false;   // skill packs went in through the plugin (their text in its own string pool)
+                auto applyMods = [&]() -> bool
+                {
+                    bool any = false;
+                    std::string from;
+                    std::vector<uint8_t> mod = ModSkillData(from);
+                    if (!mod.empty())
+                    {
+                        // The mod's own changes: where it differs from the game folder's file. If that file couldn't be
+                        // read, or reads the same as the mod (it would if PDPL handed pdnet the mod's), the whole file.
+                        bool diff = !file.empty() && memcmp(file.data(), mod.data(), kSkillDataSize) != 0;
+                        size_t written = 0;
+                        for (size_t i = 0; i < kSkillDataSize; ++i)
+                            if ((!diff || mod[i] != file[i]) && block[i] != mod[i]) { block[i] = mod[i]; ++written; }
+                        Log(L"gamepatch: skill data from mod %S: %zu bytes written over the game's own (%s)", from.c_str(), written,
+                            diff ? L"the mod's changes to the game's file" : L"the whole file");
+                        any = true;
+                    }
+                    // Then the skill packs, through SkillEditor's PDPL plugin. Its command may not be registered yet (the
+                    // plugin registers it from a thread of its own): tried again every 0.2 s for 30 s (packsWaiting).
+                    int packs = LoadSkillPacks(packsWaiting == 0);
+                    packsLoaded = packs > 0;
+                    if (packs > 0) any = true, packsWaiting = 0;
+                    else if (packs < 0 && packsWaiting == 0) packsWaiting = GetTickCount64() + 30000;
+                    else if (packs == 0) packsWaiting = 0;
+                    if (!any) return false;
+                    memcpy(now.data(), block, kSkillDataSize);
+                    modded = now;
+                    return true;
+                };
+                // The game loading its skill data again over skill packs: its fresh data is the new stock, and the mods go
+                // in again on top of it (the plugin's load). Putting the old bytes back instead (below) mixed the
+                // packs' text references with the game's new ones: every name and text scrambled (the user, 2026-11-28).
+                auto reapply = [&](const wchar_t* why)
+                {
+                    stock = now;
+                    stockHasStored = *reinterpret_cast<volatile uint8_t*>(At(0x1403dd465)) != 0;
+                    if (!stockProfiles.empty()) WriteProfiles(stockProfiles.data());
+                    modded.clear();
+                    Log(L"gamepatch: skill data: %s - the game's new skill data kept, the mods' put in again", why);
+                    if (!applyMods()) Log(L"gamepatch: skill data: no mod skill data went in again");
+                };
                 for (;;)
                 {
                     Sleep(200);
                     if (!*reinterpret_cast<volatile int32_t*>(At(0x140509b90))) continue; // still loading the file
+                    if (packsWaiting && modTried)
+                    {
+                        if (GetTickCount64() > packsWaiting)
+                        {
+                            packsWaiting = 0;
+                            // (a MinGW build of the plugin needs libgcc_s_seh-1.dll and libstdc++-6.dll: without them Windows
+                            // won't load it, and PDPL says nothing)
+                            Log(L"gamepatch: skill packs: SkillEditor's plugin never registered its load command (30 s; skill_loader.dll %s) - skill packs not loaded",
+                                GetModuleHandleW(L"skill_loader.dll") ? L"is in the game" : L"isn't in the game as a DLL");
+                        }
+                        else if (applyMods()) continue;
+                    }
                     memcpy(now.data(), block, kSkillDataSize);
                     bool applied = *reinterpret_cast<volatile uint8_t*>(At(0x1403dd465)) != 0;
                     if (modded.empty() && (stock.empty() || (applied && !stockHasStored)))
@@ -7077,31 +7614,37 @@ namespace pdnet::gamepatches
                         Log(L"gamepatch: modpack guard: skill data loaded (%s)", applied ? L"the stored copy" : L"the file");
                         continue;
                     }
+                    if (!modded.empty() && applied && !stockHasStored && packsLoaded)
+                    {
+                        reapply(L"the game applied its stored copy over the skill packs");
+                        continue;
+                    }
                     if (!modded.empty() && applied && !stockHasStored)
                     {
                         // The game's one copy landed on a modpack loaded before it (the first main menu or join).
                         if (CopyStoredSkillData(stock.data())) Log(L"gamepatch: modpack guard: the game applied its stored copy over the modpack");
                         stockHasStored = true;
                     }
-                    if (!modTried && applied && stockHasStored)
+                    // Mods turned on or off in the Mods menu while the game runs (ModsSwapped; pdlaunch has made
+                    // mod-skills again by then): back to the game's own skill data and animation profiles, then the mods'
+                    // skill data that is on now, if any.
+                    if (modTried && g_skillReload.load() != seenReload)
+                    {
+                        seenReload = g_skillReload.load();
+                        memcpy(block, stock.data(), kSkillDataSize);
+                        if (!stockProfiles.empty()) WriteProfiles(stockProfiles.data());
+                        modded.clear();
+                        memcpy(now.data(), block, kSkillDataSize);
+                        if (!applyMods()) Log(L"gamepatch: skill data: mods changed - no mod skill data is on now: the game's own skill data is back");
+                        continue;
+                    }
+                    if (!modTried && ((applied && stockHasStored) || (g_skillDataNotStored && !stock.empty())))
                     {
                         modTried = true;
-                        std::string from;
-                        std::vector<uint8_t> mod = ModSkillData(from);
-                        if (!mod.empty())
-                        {
-                            // The mod's own changes: where it differs from the game folder's file. If that file couldn't be
-                            // read, or reads the same as the mod (it would if PDPL handed pdnet the mod's), the whole file.
-                            bool diff = !file.empty() && memcmp(file.data(), mod.data(), kSkillDataSize) != 0;
-                            size_t written = 0;
-                            for (size_t i = 0; i < kSkillDataSize; ++i)
-                                if ((!diff || mod[i] != file[i]) && block[i] != mod[i]) { block[i] = mod[i]; ++written; }
-                            memcpy(now.data(), block, kSkillDataSize);
-                            modded = now;
-                            Log(L"gamepatch: skill data from mod %S: %zu bytes written over the stored copy (%s)", from.c_str(), written,
-                                diff ? L"the mod's changes to the game's file" : L"the whole file");
-                            continue;
-                        }
+                        seenReload = g_skillReload.load();
+                        stockProfiles = ReadProfiles(); // the game's own, before any mod's go in
+                        if (!applied) Log(L"gamepatch: modpack guard: no stored copy is coming (title storage had none) - mods' skill data goes over the file's");
+                        if (applyMods()) continue;
                     }
                     if (modded.empty())
                     {
@@ -7133,6 +7676,11 @@ namespace pdnet::gamepatches
                     }
                     // A reload: many modded bytes (or most of them) back at once, little else new. A Skill Editor edit that
                     // sets one value back touches a few bytes and stays an edit.
+                    if (packsLoaded && reverted && (reverted >= 64 || reverted * 2 >= moddedBytes))
+                    {
+                        reapply(L"the game loaded its skill data again over the skill packs");
+                        continue;
+                    }
                     if (reverted && (reverted >= 64 || reverted * 2 >= moddedBytes) && otherChanges * 10 <= reverted)
                     {
                         for (size_t i = 0; i < kSkillDataSize; ++i) // only what reverted: anything else the game wrote stays
@@ -7345,10 +7893,25 @@ namespace pdnet::gamepatches
             return g_labPlayer(args);
         }
 
+        // No skill preview in the lobby's Arsenal Lab (2026-11-27, the user): the preview runs the town session under
+        // the Lab, which puts this PC's game in match state (game state 6), and a lobby host in that state no longer
+        // takes joining players (eeeet's and toaf's logs: the join connects, then the joiner's game gives up; the
+        // keepalive drops a member during the session). Without the preview the Lab is as it was before Experimental 135
+        // and players can join while the host edits. The multiplayer menu's Lab (no lobby) keeps the preview.
         int64_t HookedLabPreviewMode(int32_t* args)
         {
             int64_t result = g_labPreviewMode(args);
             if (result == 1) return result;
+            if (g_editorFromLobby)
+            {
+                if (!g_noLobbyPreviewTold)
+                {
+                    g_noLobbyPreviewTold = true;
+                    Log(L"preview: the lobby's Arsenal Lab - no skill preview (its town session stops players joining the lobby)");
+                }
+                return result;
+            }
+            g_noLobbyPreviewTold = false;
             int menu = CurrentMenu(MenuManager());
             return menu == kEditorMenu || menu == kStockMenu ? 1 : result;
         }
@@ -7360,6 +7923,11 @@ namespace pdnet::gamepatches
             bool noPlayer = *reinterpret_cast<uint64_t*>(At(0x1404bc9d8)) == 0;
             if ((what == 102 || what == 104) && (g_previewTown ? !PreviewPlayerReady() : noPlayer))
             {
+                if (!g_previewTown && g_editorFromLobby) // never a town session under the lobby (HookedLabPreviewMode)
+                {
+                    Log(L"preview: asked for in the lobby's Arsenal Lab - not started");
+                    return 0;
+                }
                 if (!g_previewTown)
                 {
                     if (g_previewTownClosing)
@@ -8221,7 +8789,10 @@ namespace pdnet::gamepatches
             NametagsAlwaysOn();
             PartnerLock();
             TestArsenalChoices();
-            SkillDataGuard();
+            // SkillDataGuard is off (the user, 2026-11-28: "let the plugin do all of it"): skill packs go in through
+            // SkillEditor's PDPL plugin alone; SkillPackLoader only tells it when (its load command, after each time
+            // the game has loaded its skill data). Nothing of the skill data is copied or put back.
+            SkillPackLoader();
             HowToPlay();
             SkillPreviewScene();
             if (NametagsOnBodies())
@@ -8246,6 +8817,8 @@ namespace pdnet::gamepatches
             WrapCommand<MenuCommandFn>(0x1403eefe0 + 37 * 8, 0x140207d50, &HookedPlaceWindow, g_placeWindow, L"settings window position");
             WrapCommand<MenuCommandFn>(0x1403eefe0 + 88 * 8, 0x140207650, &HookedButtonBar, g_buttonBar, L"settings save button");
             WrapCommand<MenuCommandFn>(0x1403eefe0 + 42 * 8, 0x140207f00, &HookedDrawWindow, g_drawWindow, L"settings save pop-up");
+            bool hand = WrapCommand<SessionCommandFn>(0x1403f1150 + 62 * 8, 0x140213e00, &HookedLobbyStatus, g_lobbyStatus, L"lobby status (mods loading)");
+            Log(L"gamepatch: lobby: the red hand while mods load %s", hand ? L"ready" : L"NOT ready");
             WrapCommand<NativeFn>(0x1403fb108, 0x1402168a0, &HookedButtons, g_buttons, L"settings save confirmation");
             InstallBackButton(); // also takes session command 154, which the Settings rows use
             if (g_optionChanged) Log(L"gamepatch: in-game Settings ready (multiplayer menu > Online Settings)");
@@ -8318,10 +8891,16 @@ namespace pdnet::gamepatches
         }
     }
 
+    void SkillDataNotStored()
+    {
+        if (!g_skillDataNotStored.exchange(true)) Log(L"gamepatch: skill data: no stored online copy (title storage had none) - the file's data stays");
+    }
+
     void LobbyVariantsLeft(const std::string& lobbyId)
     {
         std::lock_guard guard(g_shareLock);
         if (lobbyId != g_variantLobby) return;
+        mods::LobbyLeft();
         int mySlot = *reinterpret_cast<int32_t*>(At(0x140527bc4));
         for (auto& [user, slot] : g_memberSlot)
             if (slot != mySlot) ClearVariant(slot);
@@ -8377,6 +8956,21 @@ namespace pdnet::gamepatches
         int menu = manager ? CurrentMenu(manager) : -1;
         return menu == 38 || menu == 43;
     }
+
+    bool CanSwapMods()
+    {
+        int64_t manager = MenuManager();
+        int menu = manager ? CurrentMenu(manager) : -1;
+        if (!manager || InMatch() || g_testBattle || g_testPicking != kPickingNone) return false;
+        if (mods::LobbyLoading()) return menu != 1; // in (or joining) a lobby whose mods load: its match can't start
+        {
+            std::lock_guard guard(g_shareLock);
+            if (!g_variantLobby.empty()) return false; // in a game lobby, whatever menu is on screen
+        }
+        return menu != 1 && menu != kLobbyMenu && menu != kCharacterMenu && menu != kStageMenu && menu != kArsenalPickMenu;
+    }
+
+    void ModsSwapped() { g_modsSwapped = true; ++g_skillReload; }
 
     void ModLobbyRefused()
     {

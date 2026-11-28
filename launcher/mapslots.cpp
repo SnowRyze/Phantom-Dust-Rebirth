@@ -256,7 +256,7 @@ namespace mapslots
         return numbers;
     }
 
-    void Generate(const std::wstring& gameDir, const std::wstring& pdplDir, const std::wstring& pdnetDir, const std::vector<MapMod>& mapsIn, LogFn log)
+    void Generate(const std::wstring& gameDir, const std::wstring& pdplDir, const std::wstring& pdnetDir, const std::vector<MapMod>& mapsIn, const std::vector<MapMod>& previewsIn, LogFn log)
     {
         g_log = log;
         // Slots go by mod id, not by the player's own mod order: every PC in a lobby has the same map mods on (the
@@ -275,6 +275,7 @@ namespace mapslots
             else log(L"maps: couldn't write %s", rel.c_str());
         };
 
+        std::vector<std::vector<uint8_t>> strips; // the maps' previews first (strip k = map k), then the Mods list's
         std::string slots = "# map slots (pdlaunch, mapslots.cpp): slot number = stage entry = map number; preview (strip in map-previews.bin); mod id; name\n";
         if (!maps.empty())
         {
@@ -308,7 +309,6 @@ namespace mapslots
             }
 
             // Map files under their slot numbers, and the previews.
-            std::vector<std::vector<uint8_t>> strips;
             for (size_t k = 0; k < maps.size(); ++k)
             {
                 wchar_t name[32];
@@ -323,16 +323,37 @@ namespace mapslots
                 }
                 strips.push_back(std::move(strip));
             }
-            // The previews go to pdnet (LocalState\pdnet\map-previews.bin), which adds them to its own copy of MNet.alr
-            // with the character select's portraits: one MNet.alr for both (a generated MNet.alr here kept the
-            // portraits out, Experimental 191).
-            if (!WriteIfChanged(previewFile, PreviewSheet(strips))) log(L"maps: couldn't write %s", previewFile.c_str());
             for (size_t k = 0; k < maps.size(); ++k)
             {
                 slots += "slot\t" + std::to_string(SlotNumbers()[k]) + "\t" + std::to_string(k) + "\t" + maps[k].id + "\t" + maps[k].name + "\n";
                 log(L"maps: %S = st%02d (\"%S\", preview %zu)", maps[k].id.c_str(), SlotNumbers()[k], maps[k].name.c_str(), k);
             }
         }
+
+        // The Mods list's previews (every mod with a preview image, by id), after the maps' strips, up to the sheet's 36.
+        std::string modPreviews = "# Mods list previews (pdlaunch, mapslots.cpp): strip in map-previews.bin; mod id\n";
+        size_t modStrips = 0;
+        {
+            std::vector<MapMod> previews(previewsIn);
+            std::stable_sort(previews.begin(), previews.end(), [](const MapMod& a, const MapMod& b) { return a.id < b.id; });
+            for (const auto& p : previews)
+            {
+                if (strips.size() >= 4 * kPerSheet) { log(L"mods: preview sheet full - %S's preview left out of the Mods list", p.id.c_str()); continue; }
+                std::vector<uint8_t> strip;
+                if (!DecodeImage(p.preview, kStripW, kStripH, strip)) { log(L"mods: %S: preview couldn't be read - none in the Mods list", p.id.c_str()); continue; }
+                modPreviews += "preview\t" + std::to_string(strips.size()) + "\t" + p.id + "\n";
+                strips.push_back(std::move(strip));
+                ++modStrips;
+            }
+        }
+        // The previews go to pdnet (LocalState\pdnet\map-previews.bin), which adds them to its own copy of MNet.alr
+        // with the character select's portraits: one MNet.alr for both (a generated MNet.alr here kept the
+        // portraits out, Experimental 191).
+        std::wstring modPreviewFile = pdnetDir + L"\\mod-previews.txt";
+        if (strips.empty()) DeleteFileW(previewFile.c_str());
+        else if (!WriteIfChanged(previewFile, PreviewSheet(strips))) log(L"maps: couldn't write %s", previewFile.c_str());
+        if (modStrips) { WriteIfChanged(modPreviewFile, modPreviews); log(L"mods: %zu preview(s) for the Mods list", modStrips); }
+        else DeleteFileW(modPreviewFile.c_str());
 
         // Files from earlier starts that aren't wanted now go; then the list of what this start made.
         std::string listText = ReadAll(listFile), newList;
@@ -355,7 +376,7 @@ namespace mapslots
             newList += u + "\n";
         }
         WriteIfChanged(listFile, newList);
-        if (maps.empty()) { DeleteFileW(slotsFile.c_str()); DeleteFileW(previewFile.c_str()); }
+        if (maps.empty()) DeleteFileW(slotsFile.c_str());
         else WriteIfChanged(slotsFile, slots);
     }
 }
