@@ -150,6 +150,7 @@ namespace pdnet
                 else if (key == "match_aura" && !value.empty()) c.matchAura = (std::clamp)(std::stoi(value), 0, 10);
                 else if (key == "match_nametags") c.matchNametags = _stricmp(value.c_str(), "off") != 0;
                 else if (key == "match_lockon") c.matchLockOn = _stricmp(value.c_str(), "off") != 0;
+                else if (key == "match_idle_timer") c.matchIdleTimer = _stricmp(value.c_str(), "off") != 0;
                 else if (key == "match_env_count" && !value.empty()) c.matchEnvCount = (std::clamp)(std::stoi(value), 0, 32);
                 else if (key == "match_env_time" && !value.empty()) c.matchEnvSeconds = (std::clamp)(std::stoi(value), 5, 600);
                 else if (key == "match_env_off" && !value.empty()) c.matchEnvOff = static_cast<uint32_t>(std::stoul(value, nullptr, 16));

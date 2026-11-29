@@ -2857,8 +2857,9 @@ namespace pdnet::gamepatches
         // The Settings screen shows three rows: Starting Health, Starting Aura, Aura Refill. Left / right changes them when
         // this PC hosts the lobby (saved in pdnet.ini at once and sent to the lobby); for the others they show the host's.
         // A Special Environment lobby has three more: Environments (its page), Environment Count, Environment Time.
-        constexpr int kCustomRows = 7, kCustomRowsMax = 10;
-        constexpr int kEnvListRow = 7, kEnvCountRow = 8, kEnvTimeRow = 9;
+        constexpr int kCustomRows = 8, kCustomRowsMax = 11;
+        constexpr int kIdleTimerRow = 7;
+        constexpr int kEnvListRow = 8, kEnvCountRow = 9, kEnvTimeRow = 10;
         constexpr int kEnvSecondsSteps[] = { 10, 15, 20, 30, 45, 60, 90, 120 }; // the game's own: 30
         constexpr int kEnvRows = kCustomRowsMax; // the Environments page: as many rows as the screen it replaces
         constexpr int kDebrisSteps[] = { -1, -2, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 }; // the default first
@@ -2880,6 +2881,7 @@ namespace pdnet::gamepatches
             m.debris = c.matchDebris;
             m.nametags = c.matchNametags;
             m.lockOn = c.matchLockOn;
+            m.idleTimer = c.matchIdleTimer;
             m.envOff = c.matchEnvOff;
             m.envCount = c.matchEnvCount;
             m.envSeconds = c.matchEnvSeconds;
@@ -3033,8 +3035,9 @@ namespace pdnet::gamepatches
             strcpy_s(value[4], m.nametags ? "On" : "Off");
             strcpy_s(value[5], g_bodyTags ? "On" : "Off"); // the lobby host's (PD_BODYTAGS), or this PC's own when it hosts
             strcpy_s(value[6], m.lockOn ? "On" : "Off");
+            strcpy_s(value[kIdleTimerRow], m.idleTimer ? "On" : "Off");
             const char* labels[kCustomRows] = { "Starting Health", "Starting Aura", "Aura Refill", "Debris Damage", "Nametags",
-                                                "Nametags on Bodies", "Lock-On" };
+                                                "Nametags on Bodies", "Lock-On", "Inactivity Timer" };
             for (int r = 0; r < kCustomRows; ++r) sprintf_s(g_customRow[r], "\a160w%s\f\a1#\a230c%s\f\a0#", labels[r], value[r]);
             bool mine = g_matchMine;
             const char* who = mine ? "" : " Set by the lobby host.";
@@ -3045,12 +3048,13 @@ namespace pdnet::gamepatches
             sprintf_s(g_customHint[4], "Players' nametags in the match (default On).%s%s", who, m.Custom() ? " Unrated." : "");
             sprintf_s(g_customHint[5], "Defeated players keep their nametag (Tag Team; default On).%s", who);
             sprintf_s(g_customHint[6], "Locking onto a target (default On). Off: aim without a lock.%s%s", who, m.Custom() ? " Unrated." : "");
+            sprintf_s(g_customHint[kIdleTimerRow], "After a while without action the match clock drops to 30 seconds (default On). Off: it never drops.%s%s", who, m.Custom() ? " Unrated." : "");
             if (g_customEnv)
             {
                 int on = 0;
                 for (size_t i = 0; i < g_envPool.size(); ++i) if (i >= 32 || !(m.envOff >> i & 1)) ++on;
-                sprintf_s(g_customRow[7], "\a160wEnvironments\f\a1#\a230c%d of %d\f\a0#", on, static_cast<int>(g_envPool.size()));
-                sprintf_s(g_customHint[7], "Special Environment: which environments can come up. A: choose them.%s", who);
+                sprintf_s(g_customRow[kEnvListRow], "\a160wEnvironments\f\a1#\a230c%d of %d\f\a0#", on, static_cast<int>(g_envPool.size()));
+                sprintf_s(g_customHint[kEnvListRow], "Special Environment: which environments can come up. A: choose them.%s", who);
                 int count = m.envCount > 0 && m.envCount < on ? m.envCount : 0;
                 if (count) sprintf_s(g_customRow[kEnvCountRow], "\a160wEnvironment Count\f\a1#\a230c%d\f\a0#", count);
                 else strcpy_s(g_customRow[kEnvCountRow], "\a160wEnvironment Count\f\a1#\a230cAll\f\a0#");
@@ -3113,6 +3117,7 @@ namespace pdnet::gamepatches
             else if (row == 4) c.matchNametags = !c.matchNametags; // On / Off: either direction switches it
             else if (row == 5) { c.nametagsOnBodies = !c.nametagsOnBodies; UseOwnSettings(); }
             else if (row == 6) c.matchLockOn = !c.matchLockOn;
+            else if (row == kIdleTimerRow) c.matchIdleTimer = !c.matchIdleTimer;
             else if (row == kEnvCountRow && g_customEnv)
             {
                 // 1 .. the pool's size, then All (0) at the top.
@@ -3127,6 +3132,7 @@ namespace pdnet::gamepatches
             SaveSettings({ { "match_health", std::to_string(c.matchHealth) }, { "match_aura", std::to_string(c.matchAura) },
                            { "match_refill", std::to_string(c.matchRefill) }, { "match_debris", std::to_string(c.matchDebris) },
                            { "match_nametags", onOff(c.matchNametags) }, { "match_lockon", onOff(c.matchLockOn) },
+                           { "match_idle_timer", onOff(c.matchIdleTimer) },
                            { "nametags_on_bodies", onOff(c.nametagsOnBodies) }, { "match_env_count", std::to_string(c.matchEnvCount) },
                            { "match_env_time", std::to_string(c.matchEnvSeconds) } });
             RefreshCustomRows();
@@ -9965,7 +9971,7 @@ namespace pdnet::gamepatches
         const Config& c = GetConfig();
         return std::to_string(c.matchHealth) + "," + std::to_string(c.matchAura) + "," + std::to_string(c.matchRefill) + "," + std::to_string(c.matchDebris) +
                "," + (c.matchNametags ? "1" : "0") + "," + (c.matchLockOn ? "1" : "0") + "," + [&] { char h[16]; sprintf_s(h, "%x", c.matchEnvOff); return std::string(h); }() +
-               "," + std::to_string(c.matchEnvCount) + "," + std::to_string(c.matchEnvSeconds);
+               "," + std::to_string(c.matchEnvCount) + "," + std::to_string(c.matchEnvSeconds) + "," + (c.matchIdleTimer ? "1" : "0");
     }
 
     void SetHostMatchSettings(const std::string& attribute, bool mine)
@@ -9973,13 +9979,14 @@ namespace pdnet::gamepatches
         MatchSettings s;
         int h = 20, a = 0, r = 10, d = -1, n = 1, l = 1;
         unsigned int e = 0;
-        int ec = 0, es = 30;
-        if (sscanf_s(attribute.c_str(), "%d,%d,%d,%d,%d,%d,%x,%d,%d", &h, &a, &r, &d, &n, &l, &e, &ec, &es) >= 3) // fields a host lacks: their defaults
+        int ec = 0, es = 30, it = 1;
+        if (sscanf_s(attribute.c_str(), "%d,%d,%d,%d,%d,%d,%x,%d,%d,%d", &h, &a, &r, &d, &n, &l, &e, &ec, &es, &it) >= 3) // fields a host lacks: their defaults
         {
             s = { (std::clamp)(h, 5, kMaxHealth), (std::clamp)(a, 0, 10), (std::clamp)(r, 5, 20) };
             s.debris = (std::clamp)(d, -2, 10);
             s.nametags = n != 0;
             s.lockOn = l != 0;
+            s.idleTimer = it != 0;
             s.envOff = e;
             s.envCount = (std::max)(ec, 0);
             s.envSeconds = (std::clamp)(es, 5, 600);
@@ -9988,7 +9995,7 @@ namespace pdnet::gamepatches
         {
             std::lock_guard guard(g_matchLock);
             changed = mine != g_matchMine || s.health != g_hostMatch.health || s.aura != g_hostMatch.aura || s.refill != g_hostMatch.refill ||
-                      s.debris != g_hostMatch.debris || s.nametags != g_hostMatch.nametags || s.lockOn != g_hostMatch.lockOn ||
+                      s.debris != g_hostMatch.debris || s.nametags != g_hostMatch.nametags || s.lockOn != g_hostMatch.lockOn || s.idleTimer != g_hostMatch.idleTimer ||
                       s.envOff != g_hostMatch.envOff || s.envCount != g_hostMatch.envCount || s.envSeconds != g_hostMatch.envSeconds;
             g_hostMatch = s;
             g_matchMine = mine;
@@ -10018,12 +10025,13 @@ namespace pdnet::gamepatches
         c.matchDebris = -1;
         c.matchNametags = true;
         c.matchLockOn = true;
+        c.matchIdleTimer = true;
         c.nametagsOnBodies = true;
         c.matchEnvOff = 0;
         c.matchEnvCount = 0;
         c.matchEnvSeconds = 30;
         SaveSettings({ { "match_health", "20" }, { "match_aura", "0" }, { "match_refill", "10" }, { "match_debris", "-1" },
-                       { "match_nametags", "on" }, { "match_lockon", "on" }, { "nametags_on_bodies", "on" }, { "match_env_off", "0" },
+                       { "match_nametags", "on" }, { "match_lockon", "on" }, { "match_idle_timer", "on" }, { "nametags_on_bodies", "on" }, { "match_env_off", "0" },
                        { "match_env_count", "0" }, { "match_env_time", "30" } });
         UseOwnSettings();
         Log(L"gamepatch: Lobby Settings: a new lobby - all back to the defaults");
@@ -10040,6 +10048,19 @@ namespace pdnet::gamepatches
     void MatchStarted()
     {
         MatchSettings m = MatchSettingsInUse();
+        // The inactivity timer (FUN_14012bbb0): when its countdown (0x1404bc94c) runs out, the match clock (0x1404bc8c0,
+        // frames) drops to 0x708 (30 s) unless it's at most that already: `cmp edx,0x708 / jle` at 0x14012be5c. Off: the
+        // jle becomes a jmp, so it's always "at most that already". Online matches only, as the game's own check.
+        {
+            uint8_t* jump = At(0x14012be62);
+            bool off = !m.idleTimer && !TestBattle() && *reinterpret_cast<volatile int32_t*>(At(0x1404bc9d4)) >= 4;
+            uint8_t want = off ? 0xeb : 0x7e;
+            if ((*jump == 0x7e || *jump == 0xeb) && jump[1] == 0x28 && *jump != want)
+            {
+                Write(jump, { want });
+                Log(L"gamepatch: inactivity timer %s for this match", off ? L"off" : L"on");
+            }
+        }
         if (TestBattle() || *reinterpret_cast<volatile int32_t*>(At(0x1404bc9d4)) < 4 || m.refill == 10) return; // online matches only (game mode 4, 5)
         float* rates = reinterpret_cast<float*>(At(0x1404bc958));
         for (int s = 0; s < 4; ++s) rates[s] *= m.refill / 10.0f;
