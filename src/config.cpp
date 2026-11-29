@@ -147,7 +147,7 @@ namespace pdnet
                 else if (key == "discord_player_messages") c.discordPlayerMessages = _stricmp(value.c_str(), "off") != 0;
                 else if (key == "splash_volume" && !value.empty()) c.splashVolume = (std::clamp)(std::stoi(value), 0, 100);
                 else if (key == "match_health" && !value.empty()) c.matchHealth = (std::clamp)(std::stoi(value), 5, 60);
-                else if (key == "match_aura" && !value.empty()) c.matchAura = (std::clamp)(std::stoi(value), 0, 10);
+                else if (key == "match_aura" && !value.empty()) c.matchAura = (std::clamp)(std::stoi(value), 0, 99);
                 else if (key == "match_nametags") c.matchNametags = _stricmp(value.c_str(), "off") != 0;
                 else if (key == "match_lockon") c.matchLockOn = _stricmp(value.c_str(), "off") != 0;
                 else if (key == "match_idle_timer") c.matchIdleTimer = _stricmp(value.c_str(), "off") != 0;

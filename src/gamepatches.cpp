@@ -3042,7 +3042,7 @@ namespace pdnet::gamepatches
             bool mine = g_matchMine;
             const char* who = mine ? "" : " Set by the lobby host.";
             sprintf_s(g_customHint[0], "Health every player starts with (default 20, at most 60).%s%s", who, m.Custom() ? " Unrated." : "");
-            sprintf_s(g_customHint[1], "Aura every player starts with (default 0).%s%s", who, m.Custom() ? " Unrated." : "");
+            sprintf_s(g_customHint[1], "Aura every player starts with (default 0, at most 99).%s%s", who, m.Custom() ? " Unrated." : "");
             sprintf_s(g_customHint[2], "Aura refill speed, on top of the arsenal case's (default x1.0).%s%s", who, m.Custom() ? " Unrated." : "");
             sprintf_s(g_customHint[3], "Damage from flying debris: Base (by piece size), none, or the same for every piece.%s%s", who, m.Custom() ? " Unrated." : "");
             sprintf_s(g_customHint[4], "Players' nametags in the match (default On).%s%s", who, m.Custom() ? " Unrated." : "");
@@ -3105,7 +3105,7 @@ namespace pdnet::gamepatches
             if (!g_matchMine) { Log(L"gamepatch: Custom Settings: only the lobby host changes them"); return; }
             Config& c = EditableConfig();
             if (row == 0) c.matchHealth = StepIn(kHealthSteps, std::size(kHealthSteps), c.matchHealth, direction);
-            else if (row == 1) c.matchAura = (std::clamp)(c.matchAura + direction, 0, 10);
+            else if (row == 1) c.matchAura = (std::clamp)(c.matchAura + direction, 0, 99);
             else if (row == 2) c.matchRefill = StepIn(kRefillSteps, std::size(kRefillSteps), c.matchRefill, direction);
             else if (row == 3)
             {
@@ -10047,7 +10047,7 @@ namespace pdnet::gamepatches
         int ec = 0, es = 30, it = 1;
         if (sscanf_s(attribute.c_str(), "%d,%d,%d,%d,%d,%d,%x,%d,%d,%d", &h, &a, &r, &d, &n, &l, &e, &ec, &es, &it) >= 3) // fields a host lacks: their defaults
         {
-            s = { (std::clamp)(h, 5, kMaxHealth), (std::clamp)(a, 0, 10), (std::clamp)(r, 5, 20) };
+            s = { (std::clamp)(h, 5, kMaxHealth), (std::clamp)(a, 0, 99), (std::clamp)(r, 5, 20) };
             s.debris = (std::clamp)(d, -2, 10);
             s.nametags = n != 0;
             s.lockOn = l != 0;
