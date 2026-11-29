@@ -2830,19 +2830,45 @@ namespace pdnet::gamepatches
 
         bool SpecialEnvironmentLobby() { return *reinterpret_cast<volatile int32_t*>(At(0x1405277fc)) == 5; }
 
-        // The environment skills' names (gsdata_en.dat, as tools read it from the file). Read from the game's memory the
+        // The environment skills' names and what they do (gsdata_en.dat, as tools read it from the file). Read from the game's memory the
         // names came out as pieces of other skills' descriptions (Experimental 225): the loaded name list isn't laid out
         // as the file's. A skill not in this list (a mod's) shows as "Environment <id>".
-        constexpr struct { int skill; const char* name; } kEnvNames[] = {
-            { 187, "Desertification" }, { 188, "Holy Ray" }, { 189, "Lunar Force" }, { 190, "Reduce Gravity" },
-            { 191, "Abnormal Gravity" }, { 192, "Dense Fog" }, { 193, "Backdraft" }, { 194, "Optimization" },
-            { 195, "Nature Blessing" }, { 196, "Berserk" }, { 197, "Forest Sanctuary" }, { 198, "Commandments" },
-            { 199, "Fatigue" }, { 200, "Soul Cage" }, { 201, "Irregular Rhythm" }, { 202, "Memory Lapse" },
-            { 203, "Necronomicon" }, { 205, "Athena's Command" }, { 234, "Reduce Entropy" }, { 245, "Scientism" },
-            { 248, "Quiet Days" }, { 261, "Providence" }, { 275, "Vanishing Light" }, { 277, "Confused Gravity" },
-            { 278, "Accelerate" }, { 288, "Chaos" }, { 289, "Stagnant Air" }, { 295, "Spiritual World" },
-            { 371, "Traveling Thought" },
+        constexpr struct { int skill; const char* name; const char* text; } kEnvNames[] = {
+            { 187, "Desertification", "Slows everyone's Aura recovery speed by 30%." },
+            { 188, "Holy Ray", "Reduces damage of everyone's attack by 1." },
+            { 189, "Lunar Force", "Increases damage of everyone's attack by 1." },
+            { 190, "Reduce Gravity", "Increases everyone's movement speed by 20%." },
+            { 191, "Abnormal Gravity", "Reduces everyone's movement speed by 20%." },
+            { 192, "Dense Fog", "Reduces everyone's homing accuracy by 30%" },
+            { 193, "Backdraft", "Causes everyone to lose 1 Health for each skill use." },
+            { 194, "Optimization", "Reduces Aura cost for all skills by 50%." },
+            { 195, "Nature Blessing", "Everyone gains +1 Health for each Aura Particle they capture." },
+            { 196, "Berserk", "All attack skills gain Pierce effect." },
+            { 197, "Forest Sanctuary", "Prohibits use of attack skills that deal >3 damage or STR = X." },
+            { 198, "Commandments", "Prevents everyone from using Erase skills for 1 min." },
+            { 199, "Fatigue", "Everyone's Aura recovery ceases while moving." },
+            { 200, "Soul Cage", "Everyone loses 1 Health for each capsule they capture." },
+            { 201, "Irregular Rhythm", "Doubles Aura cost for all skills." },
+            { 202, "Memory Lapse", "All skills become single-use." },
+            { 203, "Necronomicon", "Everyone's attack skills lose all bonuses, restrictions, and penalties." },
+            { 205, "Athena's Command", "Prohibits use of attack skills that deal <3 damage or STR = X." },
+            { 234, "Reduce Entropy", "Prohibits skills with Aura cost of 3 or more (or X)." },
+            { 245, "Scientism", "Prevents everyone from using Faith skills for 1 min." },
+            { 248, "Quiet Days", "Everyone's skill capsules take twice as long to spawn." },
+            { 261, "Providence", "Prevents everyone from using Psycho skills for 1 min." },
+            { 275, "Vanishing Light", "Prevents everyone from using Optical skills for 1 min." },
+            { 277, "Confused Gravity", "Inverts everyone's directional controls." },
+            { 278, "Accelerate", "Skill capsules spawn twice as fast." },
+            { 288, "Chaos", "Prohibits skills with Aura cost of 2 or lower (or X)." },
+            { 289, "Stagnant Air", "Prevents everyone from using Nature skills for 1 min." },
+            { 295, "Spiritual World", "Prevents everyone from using Ki skills for 1 min." },
+            { 371, "Traveling Thought", "For 1 min, homing accuracy is increased by 50%." },
         };
+        const char* EnvText(int skill)
+        {
+            for (const auto& e : kEnvNames) if (e.skill == skill) return e.text;
+            return "An environment from a mod.";
+        }
         bool SkillNameFromData(uint8_t*, int skill, char* out, size_t size)
         {
             for (const auto& e : kEnvNames)
@@ -2910,15 +2936,13 @@ namespace pdnet::gamepatches
 
         void RefreshEnvRows(const MatchSettings& m)
         {
-            const char* who = g_matchMine ? "" : " Set by the lobby host.";
             for (int r = 0; r < kEnvRows; ++r)
             {
                 size_t i = static_cast<size_t>(g_envPage) * kEnvRows + r;
                 if (i >= g_envPool.size()) { g_customRow[r][0] = 0; g_customHint[r][0] = 0; continue; }
                 bool on = i >= 32 || !(m.envOff >> i & 1);
                 sprintf_s(g_customRow[r], "\a160w%s\f\a1#\a230c%s\f\a0#", g_envPool[i].name, on ? "On" : "Off");
-                sprintf_s(g_customHint[r], "In the pool Special Environment picks from (page %d of %d: LB / RB). B: back to Lobby Settings.%s",
-                          g_envPage + 1, EnvPages(), who);
+                strcpy_s(g_customHint[r], EnvText(g_envPool[i].skill)); // what it does (the user, 2026-11-29)
             }
         }
 
