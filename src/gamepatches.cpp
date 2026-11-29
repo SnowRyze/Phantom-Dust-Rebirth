@@ -2670,6 +2670,27 @@ namespace pdnet::gamepatches
         // 1, health, Aura, ...) (call at 0x14024e901), health and Aura from gsdata's rule table (+0x33040 + rule * 0x10).
         // In an online match (game mode 4 or 5) the lobby's Custom Settings go there instead.
         using StatusInitFn = void (*)(uint8_t*, uint8_t*, int, int, int, int);
+        // Debris damage: a broken stage object's pieces become attacks (FUN_140250cd0 calls FUN_140263ce0(attack slot,
+        // skill, owner, damage, position, direction, ...) at 0x140250ed3 for "( debris)", skill 740, and at 0x140250f5b
+        // for "( trash)", 741). The damage is the piece's size class (part +0x18: debris 0-2, trash 3 and up); the attack
+        // stores it at +0x60 and the hit (FUN_14026f870) takes that off the player. In an online match the lobby's
+        // Debris Damage goes there: -2 no attack at all (the pieces fly but hit nobody), 0 a hit that does no damage
+        // (knockdown only), 1..10 the same for every piece.
+        using AttackFn = int64_t (*)(uint8_t*, int, uint8_t*, int, void*, void*, float);
+        int64_t HookedDebrisAttack(uint8_t* slot, int skill, uint8_t* owner, int damage, void* position, void* direction, float scale)
+        {
+            int debris = MatchSettingsInUse().debris;
+            if (debris != -1 && !TestBattle() && *reinterpret_cast<volatile int32_t*>(At(0x1404bc9d4)) >= 4)
+            {
+                static int logged = 0;
+                if (logged++ < 3) Log(L"gamepatch: Custom Settings: debris piece (skill %d, size %d) %s", skill, damage,
+                                      debris == -2 ? L"hits nobody" : (L"does " + std::to_wstring(debris) + L" damage").c_str());
+                if (debris == -2) return 0; // no attack: nothing to collide with
+                damage = debris;
+            }
+            return reinterpret_cast<AttackFn>(At(0x140263ce0))(slot, skill, owner, damage, position, direction, scale);
+        }
+
         void HookedPlayerStatus(uint8_t* record, uint8_t* object, int main, int health, int aura, int sixth)
         {
             MatchSettings m = MatchSettingsInUse();
@@ -2685,7 +2706,8 @@ namespace pdnet::gamepatches
         // ---- Lobby Custom Settings ----
         // The Settings screen shows three rows: Starting Health, Starting Aura, Aura Refill. Left / right changes them when
         // this PC hosts the lobby (saved in pdnet.ini at once and sent to the lobby); for the others they show the host's.
-        constexpr int kCustomRows = 3;
+        constexpr int kCustomRows = 4;
+        constexpr int kDebrisSteps[] = { -1, -2, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 }; // the default first
         // At most 60: the HUD draws health as rings of 20 in three colours (FUN_140155310, ring (max - 1) / 20 picks the
         // colour from a 3-entry list); 70 read past it and crashed the game at 0x1401560f9 (Experimental 217).
         constexpr int kMaxHealth = 60;
@@ -2698,7 +2720,9 @@ namespace pdnet::gamepatches
         MatchSettings OwnMatch()
         {
             const Config& c = GetConfig();
-            return { (std::min)(c.matchHealth, kMaxHealth), c.matchAura, c.matchRefill };
+            MatchSettings m{ (std::min)(c.matchHealth, kMaxHealth), c.matchAura, c.matchRefill };
+            m.debris = c.matchDebris;
+            return m;
         }
 
         void RefreshCustomRows()
@@ -2706,17 +2730,22 @@ namespace pdnet::gamepatches
             MatchSettings m = MatchSettingsInUse();
             char refill[16];
             sprintf_s(refill, "x%d.%d", m.refill / 10, m.refill % 10);
-            char value[3][16];
+            char value[kCustomRows][24];
             sprintf_s(value[0], "%d", m.health);
             sprintf_s(value[1], "%d", m.aura);
             strcpy_s(value[2], refill);
-            const char* labels[kCustomRows] = { "Starting Health", "Starting Aura", "Aura Refill" };
+            if (m.debris == -1) strcpy_s(value[3], "Base");
+            else if (m.debris == -2) strcpy_s(value[3], "None (no hit)");
+            else if (m.debris == 0) strcpy_s(value[3], "None (knockdown)");
+            else sprintf_s(value[3], "%d", m.debris);
+            const char* labels[kCustomRows] = { "Starting Health", "Starting Aura", "Aura Refill", "Debris Damage" };
             for (int r = 0; r < kCustomRows; ++r) sprintf_s(g_customRow[r], "\a160w%s\f\a1#\a230c%s\f\a0#", labels[r], value[r]);
             bool mine = g_matchMine;
             const char* who = mine ? "" : " Set by the lobby host.";
             sprintf_s(g_customHint[0], "Health every player starts with (default 20, at most 60).%s%s", who, m.Custom() ? " Unrated." : "");
             sprintf_s(g_customHint[1], "Aura every player starts with (default 0).%s%s", who, m.Custom() ? " Unrated." : "");
             sprintf_s(g_customHint[2], "Aura refill speed, on top of the arsenal case's (default x1.0).%s%s", who, m.Custom() ? " Unrated." : "");
+            sprintf_s(g_customHint[3], "Damage from flying debris: Base (by piece size), none, or the same for every piece.%s%s", who, m.Custom() ? " Unrated." : "");
         }
 
         int StepIn(const int* steps, size_t n, int now, int direction)
@@ -2735,11 +2764,18 @@ namespace pdnet::gamepatches
             if (row == 0) c.matchHealth = StepIn(kHealthSteps, std::size(kHealthSteps), c.matchHealth, direction);
             else if (row == 1) c.matchAura = (std::clamp)(c.matchAura + direction, 0, 10);
             else if (row == 2) c.matchRefill = StepIn(kRefillSteps, std::size(kRefillSteps), c.matchRefill, direction);
+            else if (row == 3)
+            {
+                // Not in numeric order (the default first), so stepped by position.
+                int at = 0;
+                for (int i = 0; i < static_cast<int>(std::size(kDebrisSteps)); ++i) if (kDebrisSteps[i] == c.matchDebris) at = i;
+                c.matchDebris = kDebrisSteps[(std::clamp)(at + direction, 0, static_cast<int>(std::size(kDebrisSteps)) - 1)];
+            }
             else return;
             SaveSettings({ { "match_health", std::to_string(c.matchHealth) }, { "match_aura", std::to_string(c.matchAura) },
-                           { "match_refill", std::to_string(c.matchRefill) } });
+                           { "match_refill", std::to_string(c.matchRefill) }, { "match_debris", std::to_string(c.matchDebris) } });
             RefreshCustomRows();
-            Log(L"gamepatch: Custom Settings: health %d, Aura %d, refill x%.1f%s", c.matchHealth, c.matchAura, c.matchRefill / 10.0,
+            Log(L"gamepatch: Custom Settings: health %d, Aura %d, refill x%.1f, debris %d%s", c.matchHealth, c.matchAura, c.matchRefill / 10.0, c.matchDebris,
                 OwnMatch().Custom() ? L" (Unrated)" : L" (defaults)");
             scores::PublishMatchSettings();
         }
@@ -8969,6 +9005,11 @@ namespace pdnet::gamepatches
             FixReplacedPeers();
             labtests::Install(); // the dead camera and Theatre playback
             film::Start();       // Theatre films: every online match is recorded
+            {
+                bool debris = HookCall(0x140250ed3, 0x140263ce0, reinterpret_cast<void*>(&HookedDebrisAttack));
+                bool trash = HookCall(0x140250f5b, 0x140263ce0, reinterpret_cast<void*>(&HookedDebrisAttack));
+                Log(L"gamepatch: Custom Settings: debris damage %s", debris && trash ? L"hooked" : L"NOT hooked");
+            }
             Log(L"gamepatch: Custom Settings: starting health and Aura %s", HookCall(0x14024e901, 0x14024d020, reinterpret_cast<void*>(&HookedPlayerStatus)) ? L"hooked" : L"NOT hooked");
             {
                 bool player = HookCall(0x1402148da, 0x14014f830, reinterpret_cast<void*>(&HookedDeck));
@@ -9250,25 +9291,30 @@ namespace pdnet::gamepatches
     std::string MatchSettingsAttribute()
     {
         const Config& c = GetConfig();
-        return std::to_string(c.matchHealth) + "," + std::to_string(c.matchAura) + "," + std::to_string(c.matchRefill);
+        return std::to_string(c.matchHealth) + "," + std::to_string(c.matchAura) + "," + std::to_string(c.matchRefill) + "," + std::to_string(c.matchDebris);
     }
 
     void SetHostMatchSettings(const std::string& attribute, bool mine)
     {
         MatchSettings s;
-        int h = 20, a = 0, r = 10;
-        if (sscanf_s(attribute.c_str(), "%d,%d,%d", &h, &a, &r) == 3) s = { (std::clamp)(h, 5, kMaxHealth), (std::clamp)(a, 0, 10), (std::clamp)(r, 5, 20) };
+        int h = 20, a = 0, r = 10, d = -1;
+        if (sscanf_s(attribute.c_str(), "%d,%d,%d,%d", &h, &a, &r, &d) >= 3) // a host without the debris field: base debris
+        {
+            s = { (std::clamp)(h, 5, kMaxHealth), (std::clamp)(a, 0, 10), (std::clamp)(r, 5, 20) };
+            s.debris = (std::clamp)(d, -2, 10);
+        }
         bool changed;
         {
             std::lock_guard guard(g_matchLock);
-            changed = mine != g_matchMine || s.health != g_hostMatch.health || s.aura != g_hostMatch.aura || s.refill != g_hostMatch.refill;
+            changed = mine != g_matchMine || s.health != g_hostMatch.health || s.aura != g_hostMatch.aura || s.refill != g_hostMatch.refill ||
+                      s.debris != g_hostMatch.debris;
             g_hostMatch = s;
             g_matchMine = mine;
         }
         if (changed)
         {
             MatchSettings m = MatchSettingsInUse();
-            Log(L"gamepatch: Custom Settings in use: health %d, Aura %d, refill x%.1f (%s)%s", m.health, m.aura, m.refill / 10.0,
+            Log(L"gamepatch: Custom Settings in use: health %d, Aura %d, refill x%.1f, debris %d (%s)%s", m.health, m.aura, m.refill / 10.0, m.debris,
                 mine ? L"this PC hosts the lobby" : L"the lobby host's", m.Custom() ? L" - Unrated" : L"");
         }
     }

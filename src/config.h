@@ -61,6 +61,7 @@ namespace pdnet
         // Lobby Custom Settings: what this PC sets for everyone when it hosts a lobby.
         int matchHealth = 20;               // match_health=5..60: starting health (the HUD draws at most 60)
         int matchAura = 0;                  // match_aura=0..10: starting Aura
+        int matchDebris = -1;               // match_debris=: debris damage: -1 base, -2 none (no hit), 0 none (knockdown), 1..10 every piece
         int matchRefill = 10;               // match_refill=5..20: Aura refill multiplier x10 (10 = x1, on top of the case's rate)
         int splashVolume = 40;              // splash_volume=: % of the remembered volume from the start-up logos until the main menu (pdlaunch; the Settings menu shows it)
         bool auraBeeps = true;              // aura_beeps=on|off: the aura particles' beeping (Options > Sound shows it)

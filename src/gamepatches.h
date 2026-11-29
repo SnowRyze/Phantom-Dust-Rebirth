@@ -31,7 +31,8 @@ namespace pdnet::gamepatches
     struct MatchSettings
     {
         int health = 20, aura = 0, refill = 10;
-        bool Custom() const { return health != 20 || aura != 0 || refill != 10; }
+        int debris = -1; // debris damage: -1 base (by piece size), -2 none (no hit), 0 none (knockdown), 1..10 every piece
+        bool Custom() const { return health != 20 || aura != 0 || refill != 10 || debris != -1; }
     };
     std::string MatchSettingsAttribute(); // this PC's own, as PD_MATCH
     void SetHostMatchSettings(const std::string& attribute, bool mine);
