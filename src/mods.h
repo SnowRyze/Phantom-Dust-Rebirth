@@ -62,6 +62,11 @@ namespace pdnet::mods
     void ListOpened();
     bool ListJustOpened();
 
+    // A new map slot's mod (map-slots.txt: "slot <entry> <preview> <mod id> <name>"); empty when the entry isn't one.
+    std::string MapSlotMod(int entry);
+    // An installed mod's name (mods-state.txt, on or off); empty when it isn't here.
+    std::string ModName(const std::string& id);
+
     // The Lobby Browser's search results, in order (MultiplayerService), for SESSION INFO (gamepatches.cpp).
     void SetSearchResults(std::vector<std::string> tags);
     std::string SearchResultTag(size_t index);

@@ -44,6 +44,7 @@ namespace pdnet::film
         uint32_t matchInLobby = 0; // its match number in that lobby
         std::string lobby;         // the lobby's id
         int stage = -1;
+        std::string stageMod; // a new map slot's mod id (snapshot version 5); empty for the game's own arenas
         int layout = 0;
         uint32_t version = 0;   // its setup snapshot: 1, or 2 with characters and every player's arsenal
         bool present[4]{};

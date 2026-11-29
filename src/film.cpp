@@ -2,6 +2,7 @@
 #include "film.h"
 #include "gamepatches.h"
 #include "p2p.h"
+#include "mods.h"
 #include "log.h"
 #include <algorithm>
 #include <cmath>
@@ -146,7 +147,7 @@ namespace pdnet::film
         };
         struct Snapshot
         {
-            uint32_t version = 4;
+            uint32_t version = 5;
             int32_t gameType, rule, stage, layout, localSlot, mode, test;
             SlotInfo slots[4];
             uint8_t localArsenal[100]; // this PC's arsenal for the match (save list + index at save +0x3b08)
@@ -162,6 +163,8 @@ namespace pdnet::film
             // Version 4 (Experimental 186): each slot's Advanced pick, the PD_VARIANT text ("1|slot|character|colour|dodge|set";
             // empty for a normal pick). Such a player's character value is only their slot's carrier (gamepatches.cpp kCarriers).
             char variant[4][96];
+            // Version 5: the map mod's id when the stage is a new map slot (30 up; the number differs between PCs).
+            char stageMod[64];
         };
         constexpr size_t kSnapshotV1 = offsetof(Snapshot, character);
 #pragma pack(pop)
@@ -552,11 +555,12 @@ namespace pdnet::film
                         info.character[i] = s.version >= 2 ? s.character[i] : -1;
                     }
                     info.haveCapsules = s.version >= 3 && length >= offsetof(Snapshot, variant);
-                    if (s.version >= 4 && length >= sizeof(Snapshot))
+                    if (s.version >= 4 && length >= offsetof(Snapshot, stageMod))
                         for (int i = 0; i < 4; ++i) info.variant[i] = std::string(s.variant[i], strnlen(s.variant[i], sizeof(s.variant[i])));
                     if (info.haveCapsules) memcpy(info.capsules, s.capsules, sizeof(info.capsules));
                     info.gameType = s.gameType;
                     info.stage = s.stage;
+                    if (s.version >= 5 && length >= sizeof(Snapshot)) info.stageMod = std::string(s.stageMod, strnlen(s.stageMod, sizeof(s.stageMod)));
                     for (const SlotInfo& slot : s.slots)
                     {
                         if (!slot.present || !slot.name[0]) continue;
@@ -774,6 +778,7 @@ namespace pdnet::film
                             for (int i = 0; i < 4; ++i)
                                 if (gamepatches::FilmVariant(i, s.variant[i], sizeof(s.variant[i])))
                                     Log(L"film: slot %d plays an Advanced pick: '%S' (character value %X)", i, s.variant[i], s.character[i]);
+                            if (s.stage >= 30) strncpy_s(s.stageMod, mods::MapSlotMod(s.stage).c_str(), _TRUNCATE);
                             std::lock_guard guard(g_lock);
                             AddRecord(kSnapshot, 0, &s, sizeof(s));
                         }

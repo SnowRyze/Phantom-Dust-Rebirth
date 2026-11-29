@@ -2167,9 +2167,11 @@ namespace pdnet::gamepatches
                 if (f.lobbySession) sprintf_s(lobby, " %s, lobby %.8s.", f.when.c_str(), f.lobby.empty() ? "offline" : f.lobby.c_str() + (f.lobby.size() > 10 ? 2 : 0));
                 _snprintf_s(g_filmRow[r], _TRUNCATE, "\a160w%s\f\a1#\a230c%s %s\f\a0#", label, type, length);
                 if (notice) { strcpy_s(g_filmHint[r], g_theatreNotice.c_str()); continue; }
-                char stage[32];
-                if (const char* name = StageName(f.stage)) strcpy_s(stage, name); else sprintf_s(stage, "stage %d", f.stage);
-                _snprintf_s(g_filmHint[r], _TRUNCATE, "%s on %s: %s.%s%s", type, stage, f.players.empty() ? "players not recorded" : f.players.c_str(), lobby, page);
+                // A map mod's stage: the mod's name while it's installed, else MODDED STAGE.
+                std::string stage = StageName(f.stage) ? StageName(f.stage) : "";
+                if (stage.empty()) stage = mods::ModName(f.stageMod);
+                if (stage.empty()) stage = "MODDED STAGE";
+                _snprintf_s(g_filmHint[r], _TRUNCATE, "%s on %s: %s.%s%s", type, stage.c_str(), f.players.empty() ? "players not recorded" : f.players.c_str(), lobby, page);
             }
         }
 

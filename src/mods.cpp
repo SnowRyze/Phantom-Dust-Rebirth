@@ -274,6 +274,27 @@ namespace pdnet::mods
         }
     }
 
+    std::string MapSlotMod(int entry)
+    {
+        std::ifstream in(LocalStatePath() + L"\\pdnet\\map-slots.txt", std::ios::binary);
+        std::string line;
+        while (std::getline(in, line))
+        {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            auto f = Fields(line, '\t');
+            if (f[0] == "slot" && f.size() > 3 && atoi(f[1].c_str()) == entry) return f[3];
+        }
+        return {};
+    }
+
+    std::string ModName(const std::string& id)
+    {
+        if (id.empty()) return {};
+        auto names = Names();
+        auto it = names.find(id);
+        return it != names.end() ? it->second : std::string();
+    }
+
     bool SyncForLobby(const std::string& lobbyId, const std::string& lobbyTag)
     {
         ++g_joinNumber;                           // no "own mods back" from an earlier lobby meanwhile
