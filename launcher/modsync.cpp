@@ -897,7 +897,17 @@ namespace modsync
         bool Download(const CatalogEntry& e, const Release& r, const std::wstring& dir, std::string& why)
         {
             std::wstring file = dir + L"\\" + Wide(SafeName(r.tag)) + Extension(Wide(r.asset));
-            if (Exists(file)) return true;
+            // A file already here for this release is used only while it is still the release's file. A release whose file
+            // was replaced on GitHub under the same tag (2026-11-30: Ashes2Dust v2.1.5, d667a85a then dedad6f0) left the PCs
+            // that had the first one hosting it for good, and nobody else could join their lobbies ("load only at the next
+            // game start", every time). Loose-file releases are checked file by file when downloaded, so not here.
+            if (Exists(file))
+            {
+                if (r.sha.empty() || r.url.rfind("files:", 0) == 0) return true;
+                std::string have = ReadBytes(file);
+                if (g_net->sha256(have) == r.sha) return true;
+                g_log(L"mods: %S %S: the file here isn't the release's any more (replaced on GitHub) - downloading it again", e.id.c_str(), r.tag.c_str());
+            }
             CreateDirectoryW(dir.c_str(), nullptr);
             std::string data;
             g_log(L"mods: %S: downloading %S (%S)", e.id.c_str(), r.asset.c_str(), r.tag.c_str());
