@@ -1828,9 +1828,9 @@ namespace pdnet::gamepatches
                 Log(L"gamepatch: rating change %lld not applied (battle against an AI)", change);
                 return g_applyRating(a, 0, c, d, e, f);
             }
-            if (rated == 1 && (mods::InUse() || MatchSettingsInUse().Custom())) // gameplay mods or lobby Custom Settings: Unrated
+            if (rated == 1 && MatchSettingsInUse().Custom()) // lobby Custom Settings: Unrated (gameplay mods no longer are, 2026-12-04)
             {
-                Log(L"gamepatch: rating change %lld not applied (%s: Unrated)", change, mods::InUse() ? L"gameplay mods" : L"Custom Settings");
+                Log(L"gamepatch: rating change %lld not applied (Custom Settings: Unrated)", change);
                 change = 0;
                 rated = 2;
             }
@@ -5349,12 +5349,13 @@ namespace pdnet::gamepatches
                 rated = row >= 0 ? scores::SearchResultRated(static_cast<size_t>(row)) : -1;
                 modTag = row >= 0 ? mods::SearchResultTag(static_cast<size_t>(row)) : std::string();
             }
-            // Mods: "(Unrated, 2 mods)"; ", restart to join" when they aren't this start's (joining sets them up for the next).
+            // Mods: "(Rated, 2 mods)" / "(Unrated, 2 mods)" by the lobby's Rating option; ", restart to join" when they
+            // aren't this start's (joining sets them up for the next).
             const char* restart = !inLobby && mods::Differs(modTag) ? (mods::LiveAvailable() ? ", synced on joining" : ", restart to join") : "";
             if (!modTag.empty())
             {
                 size_t n = mods::Count(modTag);
-                sprintf_s(out, size, "%s (Unrated, %zu mod%s%s)", rule, n, n == 1 ? "" : "s", restart);
+                sprintf_s(out, size, "%s (%s%zu mod%s%s)", rule, rated == 1 ? "Rated, " : rated == 0 ? "Unrated, " : "", n, n == 1 ? "" : "s", restart);
                 return true;
             }
             if (rated < 0 && !*restart) return false;

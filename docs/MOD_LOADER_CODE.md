@@ -38,7 +38,7 @@ differs from the game folder's file, so untouched values keep the stored copy's 
 
 **Step 7 as built (2026-11-19):** section 9, with the restart PDPL needs: a joiner whose mods differ is refused and
 `lobby-mods.txt` sets the next start to the lobby's mods (`launcher/modsync.cpp`); PD_MODS entries are
-`id:<sha256 start>[:<tag>]` (`src/mods.cpp`), and a modded lobby is Unrated. Live joining waits on PDPL exports.
+`id:<sha256 start>[:<tag>]` (`src/mods.cpp`); mods no longer make a lobby Unrated (its Rating option decides, 2026-12-04). Live joining waits on PDPL exports.
 
 **Step 8 as built (2026-11-19):** section 10; PDPL loads the plugins. pdlaunch also reads each plugin DLL's import table
 and warns when it imports `pd_loader_core.dll` (PDPL 1.2.2 exports nothing, so such a plugin can't load: request 1).
@@ -90,9 +90,9 @@ pdnet
   mods.cpp     catalog + downloads (https.cpp) + manifests + enabled set + order + auto sort + lobby tags
                keeps PDPL's mods folder in step:  !rb00-<id>.zip, !rb01-<id>.zip ... (hard links)  -> next start
   pdpl.cpp     PhysicsFS functions from pd_loader_core.dll: remount in the new order  -> now, no restart
-  gamepatches  Options > Mods (list, toggle, move, auto sort), SESSION INFO "(Unrated, 3 mods)",
+  gamepatches  Options > Mods (list, toggle, move, auto sort), SESSION INFO "(Rated, 3 mods)",
                a mod's skill data into the block at 0x1404c5240
-  xsapi/mpsd   PD_MODS lobby attribute, join check, modded lobbies forced Unrated
+  xsapi/mpsd   PD_MODS lobby attribute, join check (modded lobbies follow their Rating option)
 ```
 
 Two ways the mounted set changes, both driven by the same ordered list:
@@ -119,7 +119,7 @@ Two ways the mounted set changes, both driven by the same ordered list:
 | `src/dllmain.cpp` | `mods::Start()` in `EnsureInitialized`; on the non-injected (Linux) path, load `pd_loader_core.dll` from pdnet's folder first |
 | `src/config.h`, `src/config.cpp` | New keys (section 3) |
 | `src/gamepatches.h`, `src/gamepatches.cpp` | Options > Mods, the mods list (menu 68 in a third mode), SESSION INFO text, skill data from mods, exports `InMatch` / `MatchLoading` / `ApplyModSkillData`, title reached → `mods::TitleReached()` |
-| `xsapi/mpsd.h`, `xsapi/mpsd.cpp` | `SessionDoc::mods`, PD_MODS, join check, Unrated for modded lobbies, search-result tags |
+| `xsapi/mpsd.h`, `xsapi/mpsd.cpp` | `SessionDoc::mods`, PD_MODS, join check, search-result tags |
 | `tools/build.ps1` | Checks `deps\pdpl\pd_loader_core.dll` against VERSION.txt's sha256 and copies it into the kit |
 | `kit/pdnet/README.txt`, `README.md` | Credit for PDPL; feature line once it works |
 
