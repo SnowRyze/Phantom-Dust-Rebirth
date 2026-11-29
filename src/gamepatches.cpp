@@ -2830,28 +2830,25 @@ namespace pdnet::gamepatches
 
         bool SpecialEnvironmentLobby() { return *reinterpret_cast<volatile int32_t*>(At(0x1405277fc)) == 5; }
 
-        // A skill's name from gsdata's name list (+0x34018, 12-byte entries keyed by the skill record's first short; the
-        // name at an offset from the entry), as gsdata_en.dat has it. False if anything is out of place.
-        bool SkillNameFromData(uint8_t* gs, int skill, char* out, size_t size)
+        // The environment skills' names (gsdata_en.dat, as tools read it from the file). Read from the game's memory the
+        // names came out as pieces of other skills' descriptions (Experimental 225): the loaded name list isn't laid out
+        // as the file's. A skill not in this list (a mod's) shows as "Environment <id>".
+        constexpr struct { int skill; const char* name; } kEnvNames[] = {
+            { 187, "Desertification" }, { 188, "Holy Ray" }, { 189, "Lunar Force" }, { 190, "Reduce Gravity" },
+            { 191, "Abnormal Gravity" }, { 192, "Dense Fog" }, { 193, "Backdraft" }, { 194, "Optimization" },
+            { 195, "Nature Blessing" }, { 196, "Berserk" }, { 197, "Forest Sanctuary" }, { 198, "Commandments" },
+            { 199, "Fatigue" }, { 200, "Soul Cage" }, { 201, "Irregular Rhythm" }, { 202, "Memory Lapse" },
+            { 203, "Necronomicon" }, { 205, "Athena's Command" }, { 234, "Reduce Entropy" }, { 245, "Scientism" },
+            { 248, "Quiet Days" }, { 261, "Providence" }, { 275, "Vanishing Light" }, { 277, "Confused Gravity" },
+            { 278, "Accelerate" }, { 288, "Chaos" }, { 289, "Stagnant Air" }, { 295, "Spiritual World" },
+            { 371, "Traveling Thought" },
+        };
+        bool SkillNameFromData(uint8_t*, int skill, char* out, size_t size)
         {
-            __try
-            {
-                int32_t names = *reinterpret_cast<int32_t*>(gs + 0x34008), base = *reinterpret_cast<int32_t*>(gs + 0x3400c);
-                int16_t key = *reinterpret_cast<int16_t*>(gs + 0x18 + static_cast<int64_t>(skill) * 0x90);
-                if (names <= 0 || names > 4096) return false;
-                for (int i = 0; i < names; ++i)
-                {
-                    uint8_t* e = gs + 0x34018 + static_cast<int64_t>(i) * 0xc;
-                    if (*reinterpret_cast<int16_t*>(e) != key) continue;
-                    const char* name = reinterpret_cast<const char*>(e + *reinterpret_cast<int32_t*>(e + 4) + (base - 0x14) - 0xc * i);
-                    size_t n = 0;
-                    while (n + 1 < size && name[n] >= 0x20 && name[n] < 0x7f) { out[n] = name[n]; ++n; }
-                    out[n] = 0;
-                    return n > 0;
-                }
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER) {}
-            return false;
+            for (const auto& e : kEnvNames)
+                if (e.skill == skill) { strcpy_s(out, size, e.name); return true; }
+            sprintf_s(out, size, "Environment %d", skill);
+            return true;
         }
 
         int PoolSkills(int32_t* skills) // gsdata's pool (up to 32 skill ids); 0 if the data isn't loaded
