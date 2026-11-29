@@ -2169,9 +2169,7 @@ namespace pdnet::gamepatches
                 if (notice) { strcpy_s(g_filmHint[r], g_theatreNotice.c_str()); continue; }
                 // A map mod's stage: the mod's name while it's installed, else MODDED STAGE.
                 std::string stage = StageName(f.stage) ? StageName(f.stage) : "";
-                // Films from before Experimental 229 didn't save the mod: the map mod that has that slot number here now
-                // (slots are numbered by mod id, so PCs with the same map mods agree).
-                if (stage.empty()) stage = mods::ModName(f.stageMod.empty() && f.stage >= 30 ? mods::MapSlotMod(f.stage) : f.stageMod);
+                if (stage.empty()) stage = mods::ModName(film::MapMod(f));
                 if (stage.empty()) stage = "MODDED STAGE";
                 _snprintf_s(g_filmHint[r], _TRUNCATE, "%s on %s: %s.%s%s", type, stage.c_str(), f.players.empty() ? "players not recorded" : f.players.c_str(), lobby, page);
             }
@@ -4655,8 +4653,8 @@ namespace pdnet::gamepatches
             if (f.stage < 30) return f.stage;
             EnsureStageEntries(L"film");
             int stage = -1;
-            if (!f.stageMod.empty()) { for (const MapSlot& s : g_mapSlots) if (s.mod == f.stageMod) stage = s.entry; }
-            else stage = f.stage; // films before Experimental 229: the slot number as it is here
+            std::string mod = film::MapMod(f); // saved, or from the film's capsule spots
+            for (const MapSlot& s : g_mapSlots) if (!mod.empty() && s.mod == mod) stage = s.entry;
             return stage >= 0 && MapSlotInTable(stage) ? stage : -1;
         }
 
@@ -4666,7 +4664,8 @@ namespace pdnet::gamepatches
             if (stage < 0)
             {
                 Log(L"theatre: the film's map (stage %d, mod '%S') isn't here", f.stage, f.stageMod.c_str());
-                TheatreNotice(f.stageMod.empty() ? "This film's map mod isn't installed." : "This film's map mod (" + f.stageMod + ") isn't installed.");
+                std::string mod = film::MapMod(f);
+                TheatreNotice(mod.empty() ? "This film's map mod isn't on (turn it on in Mods)." : "This film's map mod (" + mod + ") isn't on (turn it on in Mods).");
                 FillFilmPage();
                 return;
             }

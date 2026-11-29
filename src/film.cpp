@@ -9,6 +9,9 @@
 #include <cstddef>
 #include <cstdio>
 #include <map>
+#include <array>
+#include <fstream>
+#include <iterator>
 #include <mutex>
 #include <vector>
 
@@ -463,6 +466,49 @@ namespace pdnet::film
     namespace
     {
         std::vector<Info> ListIn(Shelf shelf, const std::wstring& pattern, size_t max);
+    }
+
+    std::string MapMod(const Info& info)
+    {
+        if (info.stage < 30) return {};
+        if (!info.stageMod.empty()) return info.stageMod;
+        if (!info.haveCapsules) return {};
+        static std::map<std::wstring, std::string> known; // film path -> its map mod (the slots are read once a start)
+        if (auto it = known.find(info.path); it != known.end()) return it->second;
+        std::wstring local = LocalStatePath(), maps = local.substr(0, local.find_last_of(L'\\')) + L"\\RoamingState\\mods\\Assets\\Data\\Map\\";
+        std::string best;
+        int bestHits = 2; // at least 3 of the film's spots
+        for (const auto& [entry, mod] : mods::MapSlots())
+        {
+            wchar_t name[16];
+            swprintf_s(name, L"st%02d.dat", entry);
+            std::ifstream in(maps + name, std::ios::binary);
+            std::vector<char> d((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            std::vector<std::array<float, 3>> orbs; // every layout's orb points
+            for (size_t i = 0; i + 8 <= d.size(); ++i)
+            {
+                if (memcmp(&d[i], "CP00", 4) != 0) continue;
+                uint32_t count = *reinterpret_cast<const uint32_t*>(&d[i + 4]) & 0xffff;
+                for (uint32_t e = 0; e < count && i + 8 + e * 0x50 + 0x38 <= d.size(); ++e)
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        std::array<float, 3> p;
+                        memcpy(p.data(), &d[i + 8 + e * 0x50 + 0x14 + k * 12], 12);
+                        orbs.push_back(p);
+                    }
+            }
+            int hits = 0;
+            for (const auto& c : info.capsules)
+            {
+                if (fabsf(c[0]) + fabsf(c[1]) + fabsf(c[2]) < 0.01f) continue; // a slot without a player
+                for (const auto& p : orbs)
+                    if (fabsf(c[0] - p[0]) + fabsf(c[1] - p[1]) + fabsf(c[2] - p[2]) < 1.0f) { ++hits; break; }
+            }
+            if (hits > bestHits) bestHits = hits, best = mod;
+        }
+        Log(L"theatre: film %s on stage %d: map mod '%S' from its capsule spots (%d match)", info.file.c_str(), info.stage, best.c_str(), best.empty() ? 0 : bestHits);
+        known[info.path] = best;
+        return best;
     }
 
     std::vector<Info> List(size_t max, Shelf shelf)

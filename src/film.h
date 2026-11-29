@@ -67,6 +67,10 @@ namespace pdnet::film
     std::vector<Info> List(size_t max, Shelf shelf = Shelf::Recent);
     // "One-on-One" (2 players), "Tag Team" (more, in 2 teams) or "Battle Royale" (each on their own), from its players.
     const char* MatchType(const Info& info);
+    // The map mod a film was played on: its saved id (Experimental 229 on), else worked out from its capsule spots, which
+    // are the map's orb points (stNN.dat CP00): the map slot here whose file has them. Slot numbers depend on which map
+    // mods are on, so an older film's number can be another map now. Empty: not a map mod's stage, or none here matches.
+    std::string MapMod(const Info& info);
 
     // One stream record from a film's match traffic: who it is about (the sender's slot), which of the game's 26 streams,
     // when (ms since the film started), the sender's game frame / 2, its sequence number (sequenced streams) and data.

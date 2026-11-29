@@ -64,6 +64,8 @@ namespace pdnet::mods
 
     // A new map slot's mod (map-slots.txt: "slot <entry> <preview> <mod id> <name>"); empty when the entry isn't one.
     std::string MapSlotMod(int entry);
+    // Every new map slot here: (entry, mod id).
+    std::vector<std::pair<int, std::string>> MapSlots();
     // An installed mod's name (mods-state.txt, on or off); empty when it isn't here.
     std::string ModName(const std::string& id);
 
