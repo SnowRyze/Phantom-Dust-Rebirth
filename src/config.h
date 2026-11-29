@@ -60,7 +60,7 @@ namespace pdnet
         std::wstring discordInvite;        // discord_invite=<URL>: the community Discord the main menu's Community button opens (see gamesave.cpp)
         // Lobby Custom Settings: what this PC sets for everyone when it hosts a lobby.
         int matchHealth = 20;               // match_health=5..60: starting health (the HUD draws at most 60)
-        int matchAura = 0;                  // match_aura=0..10: starting Aura
+        int matchAura = 0;                  // match_aura=0..99: starting Aura
         bool matchNametags = true;          // match_nametags=on|off: players' nametags shown in the match
         bool matchLockOn = true;            // match_lockon=on|off: players can lock onto a target
         bool matchIdleTimer = true;         // match_idle_timer=on|off: the game's inactivity timer (match clock to 30 s)
