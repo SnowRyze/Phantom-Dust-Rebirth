@@ -2169,7 +2169,9 @@ namespace pdnet::gamepatches
                 if (notice) { strcpy_s(g_filmHint[r], g_theatreNotice.c_str()); continue; }
                 // A map mod's stage: the mod's name while it's installed, else MODDED STAGE.
                 std::string stage = StageName(f.stage) ? StageName(f.stage) : "";
-                if (stage.empty()) stage = mods::ModName(f.stageMod);
+                // Films from before Experimental 229 didn't save the mod: the map mod that has that slot number here now
+                // (slots are numbered by mod id, so PCs with the same map mods agree).
+                if (stage.empty()) stage = mods::ModName(f.stageMod.empty() && f.stage >= 30 ? mods::MapSlotMod(f.stage) : f.stageMod);
                 if (stage.empty()) stage = "MODDED STAGE";
                 _snprintf_s(g_filmHint[r], _TRUNCATE, "%s on %s: %s.%s%s", type, stage.c_str(), f.players.empty() ? "players not recorded" : f.players.c_str(), lobby, page);
             }
