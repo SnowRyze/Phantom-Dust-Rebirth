@@ -606,7 +606,7 @@ namespace pdnet::film
         if (film.shelf == Shelf::Favorites)
         {
             ok = MoveFileExW(film.path.c_str(), (FilmsDir() + L"\\" + film.file).c_str(), 0) != 0;
-            result = ok ? "Taken out of Favorites (back in Recent)." : "Couldn't move it back to Recent.";
+            result = ok ? "Taken out of Favorites (back in the Library)." : "Couldn't move it back to the Library.";
         }
         else
         {

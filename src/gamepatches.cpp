@@ -2099,7 +2099,34 @@ namespace pdnet::gamepatches
         // Three lists (the user, 2026-11-29): Recent, Favorites, Imported (film::Shelf), switched with left / right. The
         // screen always has 10 rows, so a list with fewer leaves rows blank.
         film::Shelf g_shelf = film::Shelf::Recent;
-        const char* ShelfName(film::Shelf s) { return s == film::Shelf::Favorites ? "Favorites" : s == film::Shelf::Imported ? "Imported" : "Recent"; }
+        const char* ShelfName(film::Shelf s) { return s == film::Shelf::Favorites ? "Favorites" : s == film::Shelf::Imported ? "Imported" : "Library"; }
+        // The film list's box title names the list: the Settings script's title text, rewritten in place (it fits in
+        // "ONLINE SETTINGS"'s space). The top heading says Theater while the list is open (TheatreHeading).
+        uint8_t* g_settingsScript = nullptr;
+        const char* ShelfTitle(film::Shelf s) { return s == film::Shelf::Favorites ? "FAVORITES" : s == film::Shelf::Imported ? "IMPORTED" : "LIBRARY"; }
+        void ShowShelfTitle()
+        {
+            if (!g_settingsScript) return;
+            const char* now = ShelfTitle(g_shelf);
+            const Relabel texts[] = { { "LIBRARY", now }, { "IMPORTED", now }, { "FAVORITES", now } };
+            RelabelScript(g_settingsScript, texts, std::size(texts));
+        }
+        // Battle arenas by their stNN number (setup/stageset/stageset_en.dat).
+        const char* StageName(int stage)
+        {
+            switch (stage)
+            {
+            case 1: return "Edgar's Dream";
+            case 2: return "Spiral Highway"; case 12: return "Lightning Highway"; case 22: return "Sunlight Highway";
+            case 3: return "Lost Palace"; case 13: return "Light Palace"; case 23: return "Noble Palace";
+            case 4: return "Panorama Earthquake"; case 14: return "Panorama Building"; case 24: return "Panorama Boss";
+            case 5: return "Dawn City"; case 15: return "Dusk City"; case 25: return "Midnight City";
+            case 6: return "Storm Refinery"; case 16: return "Sunset Refinery"; case 26: return "Acid Refinery";
+            case 7: return "Twilight Lane"; case 17: return "Silent Lane";
+            case 8: return "Sein";
+            }
+            return nullptr;
+        }
         std::string g_theatreNotice;      // an action's result, shown as every row's hint for a while
         ULONGLONG g_theatreNoticeUntil = 0;
 
@@ -2113,7 +2140,7 @@ namespace pdnet::gamepatches
             {
                 for (int r = 0; r < g_filmRows; ++r) { g_filmRow[r][0] = 0; g_filmHint[r][0] = 0; }
                 sprintf_s(g_filmRow[0], "\a160w%s: no films\f\a1#\a230c\f\a0#", ShelfName(g_shelf));
-                const char* why = g_shelf == film::Shelf::Favorites ? "X on a film in Recent or Imported adds it here. Left / Right: other lists."
+                const char* why = g_shelf == film::Shelf::Favorites ? "X on a film in Library or Imported adds it here. Left / Right: other lists."
                     : g_shelf == film::Shelf::Imported ? "Put .pdfilm files in the Imported folder next to Setup.bat. Left / Right: other lists."
                     : "Every match is saved as a film. Play one, then come back. Left / Right: other lists.";
                 strcpy_s(g_filmHint[0], notice ? g_theatreNotice.c_str() : why);
@@ -2140,7 +2167,9 @@ namespace pdnet::gamepatches
                 if (f.lobbySession) sprintf_s(lobby, " %s, lobby %.8s.", f.when.c_str(), f.lobby.empty() ? "offline" : f.lobby.c_str() + (f.lobby.size() > 10 ? 2 : 0));
                 _snprintf_s(g_filmRow[r], _TRUNCATE, "\a160w%s\f\a1#\a230c%s %s\f\a0#", label, type, length);
                 if (notice) { strcpy_s(g_filmHint[r], g_theatreNotice.c_str()); continue; }
-                _snprintf_s(g_filmHint[r], _TRUNCATE, "%s on stage %d: %s.%s%s", type, f.stage, f.players.empty() ? "players not recorded" : f.players.c_str(), lobby, page);
+                char stage[32];
+                if (const char* name = StageName(f.stage)) strcpy_s(stage, name); else sprintf_s(stage, "stage %d", f.stage);
+                _snprintf_s(g_filmHint[r], _TRUNCATE, "%s on %s: %s.%s%s", type, stage, f.players.empty() ? "players not recorded" : f.players.c_str(), lobby, page);
             }
         }
 
@@ -2156,6 +2185,7 @@ namespace pdnet::gamepatches
             g_filmRows = kTheatreRows; // every list fits the same window
             g_theatreNoticeUntil = 0;
             FillFilmPage();
+            ShowShelfTitle();
         }
 
         // The list shown again from its folder (after a list switch, favorite, export), on the same page if it's still there.
@@ -3494,6 +3524,7 @@ namespace pdnet::gamepatches
                 g_theatreNoticeUntil = 0;
                 sound(37);
                 ReloadShelf();
+                ShowShelfTitle();
                 Log(L"theatre: %S (%zu films)", ShelfName(g_shelf), g_films.size());
                 return;
             }
@@ -3593,9 +3624,20 @@ namespace pdnet::gamepatches
             return buttons & ~0x3030ll;
         }
 
+        // The top heading: Theater while the film list is open, the multiplayer menus' Online again after.
+        void TheatreHeading()
+        {
+            static bool shown = false;
+            bool theatre = InSettings() && g_theatre;
+            if (theatre == shown) return;
+            shown = theatre;
+            SetMenuHeading(theatre ? "Theater" : "Online");
+        }
+
         int64_t HookedButtons(int64_t* args)
         {
             int64_t buttons = g_buttons(args);
+            TheatreHeading();
             if (g_modsSwapped) ReloadMapSlots(); // a live mod change: the game's thread, in a menu
             if (ModsPopupUp())                          // syncing a lobby's mods: nothing reaches the menu; B stops it
             {
@@ -3811,9 +3853,10 @@ namespace pdnet::gamepatches
         {
             if (menu != kSettingsMenu) return;
             int texts = RelabelScript(script, kSettingsTexts, std::size(kSettingsTexts)), patched = PatchSettingsScript(script);
-            static constexpr Relabel kToTheatre[] = { { "ONLINE SETTINGS", "THEATRE" } },
+            g_settingsScript = script;
+            static constexpr Relabel kToTheatre[] = { { "ONLINE SETTINGS", "LIBRARY" } },
                 kToMods[] = { { "ONLINE SETTINGS", "MODS" } }, kToCustom[] = { { "ONLINE SETTINGS", "LOBBY SETTINGS" } },
-                kToSettings[] = { { "THEATRE", "ONLINE SETTINGS" }, { "MODS", "ONLINE SETTINGS" }, { "LOBBY SETTINGS", "ONLINE SETTINGS" } };
+                kToSettings[] = { { "LIBRARY", "ONLINE SETTINGS" }, { "IMPORTED", "ONLINE SETTINGS" }, { "FAVORITES", "ONLINE SETTINGS" }, { "MODS", "ONLINE SETTINGS" }, { "LOBBY SETTINGS", "ONLINE SETTINGS" } };
             RelabelScript(script, kToSettings, std::size(kToSettings));
             if (g_theatre) RelabelScript(script, kToTheatre, 1);
             else if (g_modsList) RelabelScript(script, kToMods, 1);
