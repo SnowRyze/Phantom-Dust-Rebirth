@@ -4042,7 +4042,7 @@ namespace pdnet::gamepatches
         //   worked out from the row.
         // A slot counts only if the game's stage table has it with the multiplayer flag (the stage list came from PDPL).
         MenuCommandFn g_addIdItem = nullptr; // menu command 59 (HookedAddIdItem, below)
-        struct MapSlot { int entry; int sprite; std::string name; }; // sprite: the slot's strip in map-previews.bin
+        struct MapSlot { int entry; int sprite; std::string name; std::string mod; }; // sprite: the slot's strip in map-previews.bin
         std::vector<MapSlot> g_mapSlots;
         std::atomic<int> g_mapPreviewSprite{ -1 }; // MNET's sprite for the map previews (MakeMnetCopy); -1 none
         uint32_t* MnetHandles();                   // (below, with the character select)
@@ -4246,7 +4246,10 @@ namespace pdnet::gamepatches
                     size_t tab = 0; // the name: the 5th field
                     for (int k = 0; k < 4 && tab != std::string::npos; ++k) tab = line.find('\t', tab + (k ? 1 : 0));
                     std::string name = tab != std::string::npos ? line.substr(tab + 1) : "";
-                    g_mapSlots.push_back({ entry, sprite, name.empty() ? "Map " + std::to_string(entry) : name });
+                    std::string mod; // the 4th field
+                    if (size_t a = line.find('	', line.find('	', line.find('	') + 1) + 1); a != std::string::npos)
+                        mod = line.substr(a + 1, tab != std::string::npos && tab > a ? tab - a - 1 : std::string::npos);
+                    g_mapSlots.push_back({ entry, sprite, name.empty() ? "Map " + std::to_string(entry) : name, mod });
                 }
             }
             for (const MapSlot& s : g_mapSlots)
@@ -4643,8 +4646,30 @@ namespace pdnet::gamepatches
 
         void ApplyFilmVariants(const film::Info& f, int (&characters)[2]); // (below, with the variants)
         int g_filmCharacterOverride[4] = { -1, -1, -1, -1 }; // slots 2-3 of a film: the character to use instead of the film's
+        void EnsureStageEntries(const wchar_t* when); bool MapSlotInTable(int entry); // (below, with the map slots)
+        // A film on a map mod's stage: that mod's slot here (slot numbers differ between PCs); -1 when it isn't here.
+        // The slots' stage entries are put in the game's table first: on a fresh start nothing has yet (no match, no
+        // map picker), so the battle read map 0 for the slot and the file loader crashed on a blank name (Experimental 231).
+        int FilmStageHere(const film::Info& f)
+        {
+            if (f.stage < 30) return f.stage;
+            EnsureStageEntries(L"film");
+            int stage = -1;
+            if (!f.stageMod.empty()) { for (const MapSlot& s : g_mapSlots) if (s.mod == f.stageMod) stage = s.entry; }
+            else stage = f.stage; // films before Experimental 229: the slot number as it is here
+            return stage >= 0 && MapSlotInTable(stage) ? stage : -1;
+        }
+
         void StartFilmBattle(const film::Info& f)
         {
+            int stage = FilmStageHere(f);
+            if (stage < 0)
+            {
+                Log(L"theatre: the film's map (stage %d, mod '%S') isn't here", f.stage, f.stageMod.c_str());
+                TheatreNotice(f.stageMod.empty() ? "This film's map mod isn't installed." : "This film's map mod (" + f.stageMod + ") isn't installed.");
+                FillFilmPage();
+                return;
+            }
             uint8_t* save = *reinterpret_cast<uint8_t**>(At(0x1404bec10));
             int index = save ? *reinterpret_cast<int32_t*>(save + 0x3b08) : -1;
             if (!labtests::QueueFilm(f.path) || !CopyArsenalToOpponent(index))
@@ -4656,7 +4681,7 @@ namespace pdnet::gamepatches
             ApplyFilmVariants(f, characters);
             *reinterpret_cast<int32_t*>(At(0x1403de844)) = index;
             g_testBattle = true;
-            g_testStage = f.stage;
+            g_testStage = stage;
             g_testLayout = f.layout;
             g_testCharacter = characters[0];
             g_testOpponentCharacter = characters[1];
@@ -4669,7 +4694,7 @@ namespace pdnet::gamepatches
             *At(0x1404bbc34) = 0;
             g_pushMenu(manager, kScoreBattleMenu, 0);
             *reinterpret_cast<char*>(manager + 0x1062c) = 0;
-            Log(L"theatre: battle for the film: stage %d, layout %d, characters %d / %d", f.stage, f.layout, characters[0], characters[1]);
+            Log(L"theatre: battle for the film: stage %d, layout %d, characters %d / %d", stage, f.layout, characters[0], characters[1]);
         }
 
         void OpenTestArsenal()
