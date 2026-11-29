@@ -1434,14 +1434,14 @@ HANDLE RunGame(DWORD& pid, DWORD& tid)
     return pi.hProcess;
 }
 
-// Theatre films' Films folder (the user, 2026-11-29): next to Setup.bat (the folder above pdnet\), where the Theatre
-// exports films and reads imported ones. The game runs in an app container that may only read the kit (Setup's icacls),
-// so this folder also lets every app package (S-1-15-2-1) change files in it.
-void FilmsFolder()
+// Theatre films' Imported and Exported folders (the user, 2026-11-29): next to Setup.bat (the folder above pdnet\); the
+// Theatre lists the films in Imported and copies exports to Exported. The game runs in an app container that may only
+// read the kit (Setup's icacls), so these folders also let every app package (S-1-15-2-1) change files in them.
+void FilmsFolder(const wchar_t* name)
 {
     std::wstring kit = g_dir.substr(0, g_dir.size() - 1); // <kit>\pdnet
     kit = kit.substr(0, kit.find_last_of(L'\\') + 1);
-    std::wstring films = kit + L"Films";
+    std::wstring films = kit + name;
     if (!CreateDirectoryW(films.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS)
     {
         Log(L"films: %s could not be made (%lu)", films.c_str(), GetLastError());
@@ -1561,7 +1561,8 @@ int wmain(int argc, wchar_t** argv)
     std::thread controllers; // until the game exits
     if (!linuxGame) controllers = std::thread(ReadControllers, pid, localState);
     std::thread keyboard(ReadKeyboard, pid, localState); // until the game exits
-    FilmsFolder();
+    FilmsFolder(L"Imported");
+    FilmsFolder(L"Exported");
     bool injected = Inject(pid);
     if (injected) InjectPdpl(pid, localState);
     std::thread liveMods; // until the game exits

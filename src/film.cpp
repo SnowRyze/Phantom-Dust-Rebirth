@@ -451,9 +451,11 @@ namespace pdnet::film
     std::wstring ShelfDir(Shelf shelf)
     {
         if (shelf == Shelf::Favorites) return FilmsDir() + L"\\favorites";
-        if (shelf == Shelf::Imported) return KitDir() + L"\\Films";
+        if (shelf == Shelf::Imported) return KitDir() + L"\\Imported";
         return FilmsDir();
     }
+
+    std::wstring ExportDir() { return KitDir() + L"\\Exported"; }
 
     namespace
     {
@@ -622,17 +624,16 @@ namespace pdnet::film
 
     std::string Export(const Info& film)
     {
-        if (film.shelf == Shelf::Imported) return "It's already in the Films folder.";
         if (!Movable(film)) return "That film can't be exported now.";
-        std::wstring dir = ShelfDir(Shelf::Imported);
+        std::wstring dir = ExportDir();
         CreateDirectoryW(dir.c_str(), nullptr);
         std::wstring to = dir + L"\\" + film.file;
-        if (GetFileAttributesW(to.c_str()) != INVALID_FILE_ATTRIBUTES) return "Already exported (in the Films folder).";
+        if (GetFileAttributesW(to.c_str()) != INVALID_FILE_ATTRIBUTES) return "Already exported (in the Exported folder).";
         bool ok = CopyFileW(film.path.c_str(), to.c_str(), TRUE) != 0;
         DWORD error = ok ? 0 : GetLastError();
         Log(L"film: %s exported to %s%s (%lu)", film.path.c_str(), dir.c_str(), ok ? L"" : L" - FAILED", error);
-        if (ok) return "Exported to the Films folder next to Setup.bat.";
-        return error == ERROR_ACCESS_DENIED ? "Couldn't export: restart the game with pdlaunch to set up the Films folder." : "Couldn't export it.";
+        if (ok) return "Exported to the Exported folder next to Setup.bat.";
+        return error == ERROR_ACCESS_DENIED ? "Couldn't export: restart the game so pdlaunch sets up the Exported folder." : "Couldn't export it.";
     }
 
     bool Load(const std::wstring& file, std::vector<Event>& events, Info& info)

@@ -2114,7 +2114,7 @@ namespace pdnet::gamepatches
                 for (int r = 0; r < g_filmRows; ++r) { g_filmRow[r][0] = 0; g_filmHint[r][0] = 0; }
                 sprintf_s(g_filmRow[0], "\a160w%s: no films\f\a1#\a230c\f\a0#", ShelfName(g_shelf));
                 const char* why = g_shelf == film::Shelf::Favorites ? "X on a film in Recent or Imported adds it here. Left / Right: other lists."
-                    : g_shelf == film::Shelf::Imported ? "Put .pdfilm files in the Films folder next to Setup.bat. Left / Right: other lists."
+                    : g_shelf == film::Shelf::Imported ? "Put .pdfilm files in the Imported folder next to Setup.bat. Left / Right: other lists."
                     : "Every match is saved as a film. Play one, then come back. Left / Right: other lists.";
                 strcpy_s(g_filmHint[0], notice ? g_theatreNotice.c_str() : why);
                 return;
@@ -3470,7 +3470,7 @@ namespace pdnet::gamepatches
         int TheatreCursorRow() { return ListCursorRow(g_filmRows); }
 
         // Left / Right: the next list (Recent, Favorites, Imported); X / F: favorite (or take out of Favorites); View / C:
-        // export to the Films folder next to Setup.bat. Each acts once per press.
+        // export to the Exported folder next to Setup.bat. Each acts once per press.
         void TheatreShelves()
         {
             static bool held[4] = {}; // left, right, X, View

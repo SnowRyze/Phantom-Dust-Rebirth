@@ -24,10 +24,11 @@ namespace pdnet::film
     constexpr uint8_t kLookStream = 200;
 
     // The Theatre's three lists of films (the user, 2026-11-29): Recent (LocalState\pdnet\films, the newest 100 kept),
-    // Favorites (its favorites folder, never pruned) and Imported (the Films folder next to the kit's Setup.bat, where
-    // exports go too; pdlaunch makes it writable for the game).
+    // Favorites (its favorites folder, never pruned) and Imported (the Imported folder next to the kit's Setup.bat).
+    // Exports go to the Exported folder beside it (ExportDir). pdlaunch makes both and lets the game write in them.
     enum class Shelf { Recent, Favorites, Imported };
     std::wstring ShelfDir(Shelf shelf);
+    std::wstring ExportDir();
 
     // The saved films, newest first (at most `max`), as the Theatre list shows them. Unreadable files are left out.
     struct Info
@@ -83,6 +84,6 @@ namespace pdnet::film
     // Favorite: a Recent film moves to Favorites, an Imported one is copied there; a Favorite moves back to Recent.
     // Returns a short result for the screen ("Added to Favorites.", ...).
     std::string ToggleFavorite(const Info& film);
-    // Export: a copy in the Films folder next to Setup.bat (Imported). Returns a short result for the screen.
+    // Export: a copy in the Exported folder next to Setup.bat. Returns a short result for the screen.
     std::string Export(const Info& film);
 }
