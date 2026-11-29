@@ -77,7 +77,7 @@ Other docs: [`EOS_PLAN.md`](EOS_PLAN.md), [`MODDING_PLAN.md`](MODDING_PLAN.md), 
 
 ## Status (2026-11-19)
 
-Newest builds: **Experimental 211**, **Stable 17** (Experimental 211).
+Newest builds: **Experimental 216**, **Stable 17** (Experimental 211).
 
 Not yet confirmed in the game (each has its change log note):
 - Cross lag after a short link outage: quiet peers kept while their link is open (183). Every player needs 183 or newer.
@@ -107,6 +107,8 @@ Ideas, not planned (notes in the change log and reference notes):
 # Change log (newest first)
 
 ## November 2026
+
+Relays forced only until the lobby is left (2026-11-29, Experimental 216; connection issues in Experimental 215, logs of Snowbo and SnowRyze). Snowbo couldn't join SnowRyze for 20 minutes: EOS showed the connection as relayed and up, but no ping, join request or answer got through in either direction, both ways round. Earlier in that run SnowRyze's game had logged "relays forced for the rest of this game run" (NoAnswer, for another player), and Snowbo's did at 18:13; EOS then logged "Modifying the configuration in an unsupported way" and "connection candidate address for unknown session id", and every later connection between the two carried nothing until both games restarted. Custom Settings (212-215) has nothing to do with it; Stable 17 has the same code and only worked because both games had just started. p2p.cpp: DropAll (a lobby left / a new search) now sets g_relayReset, and Pump puts relays back to Allow after closing the old connections ("p2p: relays no longer forced (out of the lobby ...)"). Not yet tried in a match. tools/kit-counter.txt set to 215: 212-215 were built from D:\PhantomDust-CustomSettings, so this checkout's counter was still 211.
 
 Stable 17 (2026-11-28): first promoted from Experimental 210; at the user's word ("use those merged pull requests from master as well") the 210 release and tag were deleted (no downloads) and Experimental 211 promoted under the same number (tag stable-17 = 3de5e83: PR 18 Linux mods, PR 19 Linux logs / PD Helper, PR 20 skill packs and the lobby Lab without skill preview). Release: PhantomDust-Rebirth-Stable-17-PC.zip and pdnet-update-211.zip (DO NOT DOWNLOAD). The Flatpak job of the deleted release couldn't be cancelled with the token. Branch stable was moved onto stable-17 with a merge (5b68480, tree = stable-17), so bug fixes for 17 go on top as 17.0.K. D:\PhantomDust-Stable had been deleted; it was made again (git worktree add, junctions for private and deps\eos-sdk). Since Stable 16: everything in 16.0.1/16.0.2, live mod loading, anyone joins a modded lobby, the Mods list update check and fixed order, skill packs, mod files over 16 MB, Linux mods and logs.
 

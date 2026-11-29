@@ -125,6 +125,10 @@ namespace pdnet::p2p
         bool g_relayWanted = false; // relays on without remaking a connection (NoAnswer, the higher-id PC; under g_outLock)
         std::vector<std::string> g_drop; // peers whose EOS connection DropAll closes (under g_outLock)
         bool g_relayForced = false; // EOS thread only
+        // DropAll (a lobby left or a new search): relays go back to p2p_relay=allow once the old connections are closed
+        // (under g_outLock). Until 2026-11-29 a forced relay stayed for the rest of the game run, and in Experimental 215
+        // runs every later connection to some players was relayed and carried nothing until both games restarted.
+        bool g_relayReset = false;
 
         std::mutex g_dispatchLock;
         std::condition_variable g_dispatchWake;
@@ -376,7 +380,7 @@ namespace pdnet::p2p
 
         // A player didn't answer. EOS can report a "direct" connection that carries nothing (2026-10-29: one pair of PCs
         // never got a packet through, while forcing the relay on works). With p2p_relay=allow, this switches EOS to
-        // relays only for the rest of the game run and reconnects that player through them (done on the EOS thread,
+        // relays only until the lobby is left (DropAll; for the rest of the game run until 2026-11-29) and reconnects that player through them (done on the EOS thread,
         // in Pump: relay settings only reach a connection when it is made again). Once per player per minute.
         //
         // Only one of the two PCs remakes the connection: the one with the lower EOS product user id. Both used to do it
@@ -564,9 +568,10 @@ namespace pdnet::p2p
             // Send everything queued (after accepting the players Expect named).
             std::deque<Outgoing> out;
             std::vector<std::string> accept, reroute, drop;
-            bool relayWanted = false;
+            bool relayWanted = false, relayReset = false;
             {
                 std::lock_guard guard(g_outLock);
+                std::swap(relayReset, g_relayReset);
                 drop.swap(g_drop);
                 out.swap(g_out);
                 accept.swap(g_accept);
@@ -578,7 +583,7 @@ namespace pdnet::p2p
                 EOS_P2P_SetRelayControlOptions rc{ EOS_P2P_SETRELAYCONTROL_API_LATEST, EOS_ERelayControl::EOS_RC_ForceRelays };
                 EOS_EResult r = api.EOS_P2P_SetRelayControl(p2p, &rc);
                 g_relayForced = r == EOS_EResult::EOS_Success;
-                Log(L"p2p: relays forced for the rest of this game run%s", g_relayForced ? L"" : (L" - failed: " + Result(api, r)).c_str());
+                Log(L"p2p: relays forced until this lobby is left%s", g_relayForced ? L"" : (L" - failed: " + Result(api, r)).c_str());
             }
             for (auto& peer : drop)
             {
@@ -589,6 +594,15 @@ namespace pdnet::p2p
                     g_paths.erase(peer);
                 }
                 Log(L"p2p: connection to %S closed (%s)", peer.substr(0, 8).c_str(), r == EOS_EResult::EOS_Success ? L"looking for a lobby" : Result(api, r).c_str());
+            }
+            // After the closes above, so no open connection sees the switch (EOS: "Modifying the configuration in an
+            // unsupported way" when relays were forced on open connections).
+            if (relayReset && g_relayForced && reroute.empty() && !relayWanted)
+            {
+                EOS_P2P_SetRelayControlOptions rc{ EOS_P2P_SETRELAYCONTROL_API_LATEST, EOS_ERelayControl::EOS_RC_AllowRelays };
+                EOS_EResult r = api.EOS_P2P_SetRelayControl(p2p, &rc);
+                if (r == EOS_EResult::EOS_Success) g_relayForced = false;
+                Log(L"p2p: relays no longer forced (out of the lobby: the next connections may be direct again)%s", r == EOS_EResult::EOS_Success ? L"" : (L" - failed: " + Result(api, r)).c_str());
             }
             for (auto& peer : reroute)
             {
@@ -1007,12 +1021,14 @@ namespace pdnet::p2p
         }
         std::sort(peers.begin(), peers.end());
         peers.erase(std::unique(peers.begin(), peers.end()), peers.end());
-        if (peers.empty()) return;
         {
             std::lock_guard guard(g_outLock);
+            g_relayReset = true; // a forced relay ends with the lobby
+            g_relayWanted = false;
+            g_reroute.clear();
+            if (peers.empty()) return;
             g_drop.insert(g_drop.end(), peers.begin(), peers.end());
             g_accept.clear();
-            g_reroute.clear();
         }
         Log(L"p2p: %zu old connection(s) closed (%S)", peers.size(), why);
     }
