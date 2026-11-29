@@ -77,7 +77,7 @@ Other docs: [`EOS_PLAN.md`](EOS_PLAN.md), [`MODDING_PLAN.md`](MODDING_PLAN.md), 
 
 ## Status (2026-11-19)
 
-Newest builds: **Experimental 216**, **Stable 17** (Experimental 211).
+Newest builds: **Experimental 217**, **Stable 17** (Experimental 211).
 
 Not yet confirmed in the game (each has its change log note):
 - Cross lag after a short link outage: quiet peers kept while their link is open (183). Every player needs 183 or newer.
@@ -107,6 +107,8 @@ Ideas, not planned (notes in the change log and reference notes):
 # Change log (newest first)
 
 ## November 2026
+
+Skill packs written over without a sign (2026-11-29, Experimental 217 and Stable 17.0.1; eat on Discord: opening the Mods list with skill mods on, even changing nothing, broke them, or they worked only for the host). No log of it yet: in Snowbo's log the packs load and reload correctly whenever packs.txt changes. SkillPackLoader only reloaded when 0x140509b90 or 0x1403dd465 went from 0 to 1, so the game copying its skill data over the packs again while a flag was already set went unseen. Now it keeps the bytes the packs changed (afterPacks against stockData, the usable-skills count left out) and checks them every 0.6 s; when fewer than half still hold the packs' values it logs "skill packs: the game's skill data was written over them (... menu N, game state N) - loading them again" and loads them again on the game's data. That line's menu and game state say what wrote over them. Not yet tried in game.
 
 Relays forced only until the lobby is left (2026-11-29, Experimental 216; connection issues in Experimental 215, logs of Snowbo and SnowRyze). Snowbo couldn't join SnowRyze for 20 minutes: EOS showed the connection as relayed and up, but no ping, join request or answer got through in either direction, both ways round. Earlier in that run SnowRyze's game had logged "relays forced for the rest of this game run" (NoAnswer, for another player), and Snowbo's did at 18:13; EOS then logged "Modifying the configuration in an unsupported way" and "connection candidate address for unknown session id", and every later connection between the two carried nothing until both games restarted. Custom Settings (212-215) has nothing to do with it; Stable 17 has the same code and only worked because both games had just started. p2p.cpp: DropAll (a lobby left / a new search) now sets g_relayReset, and Pump puts relays back to Allow after closing the old connections ("p2p: relays no longer forced (out of the lobby ...)"). Not yet tried in a match. tools/kit-counter.txt set to 215: 212-215 were built from D:\PhantomDust-CustomSettings, so this checkout's counter was still 211.
 
