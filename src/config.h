@@ -63,6 +63,7 @@ namespace pdnet
         int matchAura = 0;                  // match_aura=0..10: starting Aura
         bool matchNametags = true;          // match_nametags=on|off: players' nametags shown in the match
         bool matchLockOn = true;            // match_lockon=on|off: players can lock onto a target
+        bool matchIdleTimer = true;         // match_idle_timer=on|off: the game's inactivity timer (match clock to 30 s)
         int matchEnvCount = 0;              // match_env_count=: Special Environment: how many a match uses (0 all)
         int matchEnvSeconds = 30;           // match_env_time=: Special Environment: seconds per environment
         uint32_t matchEnvOff = 0;           // match_env_off=hex: Special Environment pool entries left out (bit N = entry N)
