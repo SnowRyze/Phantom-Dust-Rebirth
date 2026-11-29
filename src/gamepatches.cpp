@@ -18,6 +18,7 @@
 #include <winrt/Windows.UI.Core.h>
 #include <intrin.h>
 #include <iterator>
+#include <unordered_map>
 #include <map>
 #include <mutex>
 #include <set>
@@ -262,7 +263,12 @@ namespace pdnet::gamepatches
         // Nametags are always shown in a match. The battle HUD (DAT_1404bec00) has a "names hidden" switch at +0x5c: the
         // match starts with it at 1 (FUN_140150130), a button (pad bit 9) flips it (FUN_140150640), and FUN_140150c30
         // skips every nametag while it is 1:   cmp dword ptr [r14+0x5c],1 / jz skip   (jz at 0x140151165)
-        // The jz is removed, and the button's store (mov [rbx+0x5c],eax at 0x140150767) becomes nops, so it does nothing.
+        // The jz becomes a jump to a check of g_hideTags (Lobby Settings' Nametags Off): set, the nametag is skipped as
+        // the game's own switch did; clear, it's drawn. The button's store (mov [rbx+0x5c],eax at 0x140150767) becomes
+        // nops, so the button does nothing. The lock-on marker is drawn by another branch (0x1401513c1) from the same
+        // tag entries, so it keeps working (Experimental 220 emptied the entries instead, and lock-on went wrong).
+        volatile bool g_hideTags = false;
+
         void NametagsAlwaysOn()
         {
             const std::vector<uint8_t> skip = { 0x0f, 0x84, 0xe3, 0x01, 0x00, 0x00 };
@@ -274,12 +280,30 @@ namespace pdnet::gamepatches
                 Log(L"gamepatch: nametags always on skipped - the game code is not what this pdnet expects");
                 return;
             }
-            if (!Write(skipSite, std::vector<uint8_t>(skip.size(), 0x90)) || !Write(toggleSite, std::vector<uint8_t>(toggle.size(), 0x90)))
+            uint8_t* cave = CodeCave(48);
+            if (!cave)
+            {
+                Log(L"gamepatch: nametags always on skipped - no free space for the check routine");
+                return;
+            }
+            std::vector<uint8_t> code;
+            auto rip = [&](size_t instructionLength) { return cave + code.size() + instructionLength; };
+            code.insert(code.end(), { 0x50, 0x48, 0xb8 });                 // push rax ; mov rax, &g_hideTags
+            Put64(code, reinterpret_cast<uint64_t>(&g_hideTags));
+            code.insert(code.end(), { 0x80, 0x38, 0x00, 0x58 });           // cmp byte [rax], 0 ; pop rax
+            code.insert(code.end(), { 0x0f, 0x85 });                       // jne skip (no nametag)
+            Put32(code, Rel32(rip(4), At(0x14015134e)));
+            code.push_back(0xe9);                                          // jmp draw
+            Put32(code, Rel32(rip(4), At(0x14015116b)));
+            std::vector<uint8_t> jump = { 0xe9 };
+            Put32(jump, Rel32(skipSite + 5, cave));
+            jump.push_back(0x90);
+            if (!Write(cave, code) || !Write(skipSite, jump) || !Write(toggleSite, std::vector<uint8_t>(toggle.size(), 0x90)))
             {
                 Log(L"gamepatch: nametags always on failed (VirtualProtect error %lu)", GetLastError());
                 return;
             }
-            Log(L"gamepatch: nametags always on (the nametag button does nothing)");
+            Log(L"gamepatch: nametags always on (the nametag button does nothing; Lobby Settings can hide them)");
         }
     }
 
@@ -2663,6 +2687,11 @@ namespace pdnet::gamepatches
         // stores it at +0x60 and the hit (FUN_14026f870) takes that off the player. In an online match the lobby's
         // Debris Damage goes there: -2 no attack at all (the pieces fly but hit nobody), 0 a hit that does no damage
         // (knockdown only), 1..10 the same for every piece.
+        // The knockdown isn't fixed: the player's hit reaction (FUN_14024fd80, below) picks it from the damage the player
+        // took in the last 90 frames (record +0x63ec, which the hit adds the attack's damage to): under 3 a flinch, 3-4 a
+        // knockdown, 5+ a bigger one. With 0 damage that stayed a flinch (Experimental 220), so for "0" each piece's own
+        // size is kept here and added to +0x63ec when it hits - the same reaction as Base, without the health loss.
+        std::unordered_map<uint8_t*, int> g_debrisSize; // attack -> its piece's size (Debris Damage 0 only)
         using AttackFn = int64_t (*)(uint8_t*, int, uint8_t*, int, void*, void*, float);
         int64_t HookedDebrisAttack(uint8_t* slot, int skill, uint8_t* owner, int damage, void* position, void* direction, float scale)
         {
@@ -2673,9 +2702,25 @@ namespace pdnet::gamepatches
                 if (logged++ < 3) Log(L"gamepatch: Custom Settings: debris piece (skill %d, size %d) %s", skill, damage,
                                       debris == -2 ? L"hits nobody" : (L"does " + std::to_wstring(debris) + L" damage").c_str());
                 if (debris == -2) return 0; // no attack: nothing to collide with
+                if (debris == 0) g_debrisSize[slot] = damage;
                 damage = debris;
             }
             return reinterpret_cast<AttackFn>(At(0x140263ce0))(slot, skill, owner, damage, position, direction, scale);
+        }
+
+        // pdNormalPlayerClass's on-hit (vtable 0x14048e3b0 slot 9 = FUN_14024fd80(player, target, attack, extra)), called
+        // by the hit (FUN_14026f870) after it took the damage: a 0-damage debris piece adds its size first (see above).
+        using PlayerHitFn = void (*)(uint8_t*, uint8_t*, uint8_t*, int);
+        void HookedPlayerHit(uint8_t* player, uint8_t* target, uint8_t* attack, int extra)
+        {
+            int skill = attack ? *reinterpret_cast<int32_t*>(attack + 0x14) : 0;
+            auto size = g_debrisSize.find(attack);
+            if ((skill == 740 || skill == 741) && size != g_debrisSize.end() && *reinterpret_cast<int32_t*>(attack + 0x60) == 0)
+            {
+                uint8_t* record = target ? *reinterpret_cast<uint8_t**>(target + 0xb8) : nullptr;
+                if (record) *reinterpret_cast<int32_t*>(record + 0x63ec) += size->second;
+            }
+            reinterpret_cast<PlayerHitFn>(At(0x14024fd80))(player, target, attack, extra);
         }
 
         void HookedPlayerStatus(uint8_t* record, uint8_t* object, int main, int health, int aura, int sixth)
@@ -8995,6 +9040,11 @@ namespace pdnet::gamepatches
                 bool debris = HookCall(0x140250ed3, 0x140263ce0, reinterpret_cast<void*>(&HookedDebrisAttack));
                 bool trash = HookCall(0x140250f5b, 0x140263ce0, reinterpret_cast<void*>(&HookedDebrisAttack));
                 Log(L"gamepatch: Custom Settings: debris damage %s", debris && trash ? L"hooked" : L"NOT hooked");
+                uint8_t* hitSlot = At(0x14048e3f8); // pdNormalPlayerClass vtable slot 9
+                uint64_t hitFn = reinterpret_cast<uint64_t>(&HookedPlayerHit);
+                bool hit = *reinterpret_cast<uint64_t*>(hitSlot) == reinterpret_cast<uint64_t>(At(0x14024fd80)) &&
+                           Write(hitSlot, std::vector<uint8_t>(reinterpret_cast<uint8_t*>(&hitFn), reinterpret_cast<uint8_t*>(&hitFn) + 8));
+                Log(L"gamepatch: Lobby Settings: debris knockdown %s", hit ? L"hooked" : L"NOT hooked");
             }
             Log(L"gamepatch: Custom Settings: starting health and Aura %s", HookCall(0x14024e901, 0x14024d020, reinterpret_cast<void*>(&HookedPlayerStatus)) ? L"hooked" : L"NOT hooked");
             {
@@ -9332,7 +9382,10 @@ namespace pdnet::gamepatches
 
     bool NametagsHidden()
     {
-        return !MatchSettingsInUse().nametags && !TestBattle() && *reinterpret_cast<volatile int32_t*>(At(0x1404bc9d4)) >= 4;
+        // Also what the nametag check routine (NametagsAlwaysOn) reads; the HUD asks every frame (labtests GameHud).
+        bool hidden = !MatchSettingsInUse().nametags && !TestBattle() && *reinterpret_cast<volatile int32_t*>(At(0x1404bc9d4)) >= 4;
+        g_hideTags = hidden;
+        return hidden;
     }
 
     void MatchStarted()

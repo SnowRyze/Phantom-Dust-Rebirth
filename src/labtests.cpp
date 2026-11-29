@@ -441,22 +441,6 @@ namespace pdnet::labtests
             return viewer;
         }
 
-        // Custom Settings' Nametags Off: the HUD draws with the holder's nametag entries empty (as HudWithTags lends them).
-        void HudWithoutTags(int64_t hud, uint8_t* holder)
-        {
-            static uint8_t saved[kTagBytes];
-            bool lent = false;
-            __try
-            {
-                memcpy(saved, holder + kTagEntries, kTagBytes);
-                memset(holder + kTagEntries, 0, kTagBytes);
-                lent = true;
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER) {}
-            g_hudDraw(hud);
-            if (lent) memcpy(holder + kTagEntries, saved, kTagBytes);
-        }
-
         // The HUD as hudSlot sees it, with every player but skip tagged from this view.
         void HudWithTags(int64_t hud, int hudSlot, int skip)
         {
@@ -513,12 +497,12 @@ namespace pdnet::labtests
 
         void GameHud(int64_t hud)
         {
+            gamepatches::NametagsHidden(); // Lobby Settings' Nametags Off, for the game's nametag check this frame
             int local = LocalSlot();
             bool following = g_deadOn && !g_freeCam && g_deadTarget >= 0 && PlayerObject(g_deadTarget);
             if (!g_viewOverridden && !following)
             {
-                if (gamepatches::NametagsHidden() && PlayerObject(local)) HudWithoutTags(hud, PlayerObject(local));
-                else g_hudDraw(hud);
+                g_hudDraw(hud);
                 return;
             }
             if (!following)
