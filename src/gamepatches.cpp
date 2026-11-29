@@ -2726,6 +2726,7 @@ namespace pdnet::gamepatches
         // Special Environment's pool (see "Special Environment's pool" below): after the game's shuffle, the lobby's
         // left-out environments are taken out of DAT_1404bc540 and the first one left starts.
         int PoolSkills(int32_t* skills); // (below)
+        void ExtraEnvironments(bool on); // (below)
         // Environment Time: the seconds per environment are gsdata +0x33110 (read at the start and at every change), set
         // here before each battle: the lobby's in an online Special Environment match, else the game's own back.
         int g_envSecondsGame = -1;
@@ -2740,6 +2741,7 @@ namespace pdnet::gamepatches
                 if (g_envSecondsGame < 0) g_envSecondsGame = seconds;
                 seconds = online ? (std::clamp)(m.envSeconds, 5, 600) : g_envSecondsGame;
             }
+            ExtraEnvironments(online);
             reinterpret_cast<void (*)()>(At(0x14012dab0))();
             if (!online) return;
             uint32_t off = m.envOff;
@@ -2870,8 +2872,30 @@ namespace pdnet::gamepatches
             return n;
         }
 
+        // Traveling Thought (skill 371): an environment the game never put in the list (an online-only skill, the user
+        // says), added after the game's own in online matches: in the list in gsdata while `on`, else taken out again.
+        constexpr int kTravelingThought = 371;
+        void ExtraEnvironments(bool on)
+        {
+            uint8_t* gs = *reinterpret_cast<uint8_t**>(At(0x1404c5228));
+            if (!gs) return;
+            __try
+            {
+                int32_t* list = reinterpret_cast<int32_t*>(gs + 0x33114);
+                int n = 0;
+                while (n < 32 && list[n] >= 1) ++n;
+                int at = -1;
+                for (int i = 0; i < n; ++i) if (list[i] == kTravelingThought) at = i;
+                static bool added = false; // a mod's own Traveling Thought in the list stays either way
+                if (on && at < 0 && n < 32) { list[n] = kTravelingThought; added = true; }
+                else if (!on && added && at >= 0 && at == n - 1) { list[at] = -1; added = false; }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
+
         void LoadEnvPool()
         {
+            ExtraEnvironments(true);
             g_envPool.clear();
             int32_t skills[32];
             int n = PoolSkills(skills);
