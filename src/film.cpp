@@ -68,6 +68,18 @@ namespace pdnet::film
 
         std::wstring FilmsDir() { return LocalStatePath() + L"\\pdnet\\films"; }
 
+        // The kit's folder: pdnet.dll is in <kit>\pdnet, Setup.bat in <kit>.
+        std::wstring KitDir()
+        {
+            HMODULE self = nullptr;
+            GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&KitDir), &self);
+            wchar_t path[MAX_PATH];
+            GetModuleFileNameW(self, path, MAX_PATH);
+            std::wstring dir = path;
+            dir = dir.substr(0, dir.find_last_of(L'\\')); // <kit>\pdnet
+            return dir.substr(0, dir.find_last_of(L'\\'));
+        }
+
         template <typename T> void Put(std::vector<uint8_t>& b, T v) { const uint8_t* p = reinterpret_cast<const uint8_t*>(&v); b.insert(b.end(), p, p + sizeof(T)); }
 
         // This PC's player's camera tilt: the y of its look direction (player object +0x12d90 is the camera's turn, rows
@@ -436,11 +448,31 @@ namespace pdnet::film
         g_packetBytes += bytes;
     }
 
-    std::vector<Info> List(size_t max)
+    std::wstring ShelfDir(Shelf shelf)
     {
+        if (shelf == Shelf::Favorites) return FilmsDir() + L"\\favorites";
+        if (shelf == Shelf::Imported) return KitDir() + L"\\Films";
+        return FilmsDir();
+    }
+
+    namespace
+    {
+        std::vector<Info> ListIn(Shelf shelf, const std::wstring& pattern, size_t max);
+    }
+
+    std::vector<Info> List(size_t max, Shelf shelf)
+    {
+        return ListIn(shelf, shelf == Shelf::Recent ? L"film-*.pdfilm" : L"*.pdfilm", max);
+    }
+
+    namespace
+    {
+    std::vector<Info> ListIn(Shelf shelf, const std::wstring& pattern, size_t max)
+    {
+        const std::wstring dir = ShelfDir(shelf);
         std::vector<std::wstring> names;
         WIN32_FIND_DATAW fd;
-        HANDLE find = FindFirstFileW((FilmsDir() + L"\\film-*.pdfilm").c_str(), &fd);
+        HANDLE find = FindFirstFileW((dir + L"\\" + pattern).c_str(), &fd);
         if (find != INVALID_HANDLE_VALUE)
         {
             do if (fd.nFileSizeLow > 64 || fd.nFileSizeHigh) names.push_back(fd.cFileName); while (FindNextFileW(find, &fd));
@@ -455,9 +487,9 @@ namespace pdnet::film
         for (const auto& name : names)
         {
             if (films.size() >= max) break;
-            if (g_recording && name == g_name) continue; // still being written
+            if (shelf == Shelf::Recent && g_recording && name == g_name) continue; // still being written
             FILE* f = nullptr;
-            if (_wfopen_s(&f, (FilmsDir() + L"\\" + name).c_str(), L"rb") != 0 || !f) continue;
+            if (_wfopen_s(&f, (dir + L"\\" + name).c_str(), L"rb") != 0 || !f) continue;
             fseek(f, 0, SEEK_END);
             long size = ftell(f);
             std::vector<uint8_t> d((std::min)(static_cast<size_t>(size > 0 ? size : 0), kHead));
@@ -470,6 +502,8 @@ namespace pdnet::film
             if (d.size() < 30 || memcmp(d.data(), "PDFILM\0\0", 8) != 0) continue;
             Info info;
             info.file = name;
+            info.path = dir + L"\\" + name;
+            info.shelf = shelf;
             int mo = 0, day = 0, hh = 0, mm = 0;
             info.sequence = SequenceOf(name);
             const wchar_t* date = name.c_str() + (info.sequence ? 11 : 5); // past "film-00042-" (numbered) or "film-"
@@ -545,20 +579,69 @@ namespace pdnet::film
         return films;
     }
 
-    bool Delete(const std::wstring& file)
+    // The film is one of a shelf's (its path is that shelf's folder and its name), not being recorded.
+    bool Movable(const Info& film)
     {
-        if (file.empty() || file.find_first_of(L"\\/:") != std::wstring::npos) return false; // a name in the films folder only
-        if (g_recording && file == g_name) return false;
-        bool ok = DeleteFileW((FilmsDir() + L"\\" + file).c_str()) != 0;
-        Log(L"film: %s deleted by the player%s", file.c_str(), ok ? L"" : L" - FAILED");
+        if (film.file.empty() || film.file.find_first_of(L"\\/:") != std::wstring::npos) return false;
+        if (_wcsicmp(film.path.c_str(), (ShelfDir(film.shelf) + L"\\" + film.file).c_str()) != 0) return false;
+        return !(film.shelf == Shelf::Recent && g_recording && film.file == g_name);
+    }
+    }
+
+    bool Delete(const Info& film)
+    {
+        if (!Movable(film)) return false;
+        bool ok = DeleteFileW(film.path.c_str()) != 0;
+        Log(L"film: %s deleted by the player%s", film.path.c_str(), ok ? L"" : L" - FAILED");
         return ok;
+    }
+
+    std::string ToggleFavorite(const Info& film)
+    {
+        if (!Movable(film)) return "That film can't be moved now.";
+        bool ok;
+        std::string result;
+        if (film.shelf == Shelf::Favorites)
+        {
+            ok = MoveFileExW(film.path.c_str(), (FilmsDir() + L"\\" + film.file).c_str(), 0) != 0;
+            result = ok ? "Taken out of Favorites (back in Recent)." : "Couldn't move it back to Recent.";
+        }
+        else
+        {
+            std::wstring favorites = ShelfDir(Shelf::Favorites);
+            CreateDirectoryW(FilmsDir().c_str(), nullptr);
+            CreateDirectoryW(favorites.c_str(), nullptr);
+            std::wstring to = favorites + L"\\" + film.file;
+            if (GetFileAttributesW(to.c_str()) != INVALID_FILE_ATTRIBUTES) return "It's already in Favorites.";
+            ok = film.shelf == Shelf::Recent ? MoveFileExW(film.path.c_str(), to.c_str(), 0) != 0 : CopyFileW(film.path.c_str(), to.c_str(), TRUE) != 0;
+            result = ok ? "Added to Favorites." : "Couldn't add it to Favorites.";
+        }
+        Log(L"film: %s - %S (%lu)", film.path.c_str(), result.c_str(), ok ? 0ul : GetLastError());
+        return result;
+    }
+
+    std::string Export(const Info& film)
+    {
+        if (film.shelf == Shelf::Imported) return "It's already in the Films folder.";
+        if (!Movable(film)) return "That film can't be exported now.";
+        std::wstring dir = ShelfDir(Shelf::Imported);
+        CreateDirectoryW(dir.c_str(), nullptr);
+        std::wstring to = dir + L"\\" + film.file;
+        if (GetFileAttributesW(to.c_str()) != INVALID_FILE_ATTRIBUTES) return "Already exported (in the Films folder).";
+        bool ok = CopyFileW(film.path.c_str(), to.c_str(), TRUE) != 0;
+        DWORD error = ok ? 0 : GetLastError();
+        Log(L"film: %s exported to %s%s (%lu)", film.path.c_str(), dir.c_str(), ok ? L"" : L" - FAILED", error);
+        if (ok) return "Exported to the Films folder next to Setup.bat.";
+        return error == ERROR_ACCESS_DENIED ? "Couldn't export: restart the game with pdlaunch to set up the Films folder." : "Couldn't export it.";
     }
 
     bool Load(const std::wstring& file, std::vector<Event>& events, Info& info)
     {
         events.clear();
+        // A full path (Info::path) or a name in the Recent folder.
+        std::wstring path = file.find(L'\\') != std::wstring::npos ? file : FilmsDir() + L"\\" + file;
         FILE* f = nullptr;
-        if (_wfopen_s(&f, (FilmsDir() + L"\\" + file).c_str(), L"rb") != 0 || !f) return false;
+        if (_wfopen_s(&f, path.c_str(), L"rb") != 0 || !f) return false;
         fseek(f, 0, SEEK_END);
         long size = ftell(f);
         fseek(f, 0, SEEK_SET);
@@ -566,8 +649,15 @@ namespace pdnet::film
         d.resize(fread(d.data(), 1, d.size(), f));
         fclose(f);
         if (d.size() < 30 || memcmp(d.data(), "PDFILM\0\0", 8) != 0) return false;
-        std::vector<Info> one = List(1000);
-        for (auto& i : one) if (i.file == file) info = i;
+        {
+            std::wstring name = path.substr(path.find_last_of(L'\\') + 1);
+            for (Shelf shelf : { Shelf::Recent, Shelf::Favorites, Shelf::Imported })
+            {
+                if (_wcsicmp(path.c_str(), (ShelfDir(shelf) + L"\\" + name).c_str()) != 0) continue;
+                std::vector<Info> one = ListIn(shelf, name, 1);
+                if (!one.empty()) info = one[0];
+            }
+        }
         // The game's stream table (0x1403fb4d0): data size and whether it carries a sequence number.
         static const int kSize[26] = { 40, 8, 28, 96, 28, 96, 28, 32, 12, 28, 12, 4, 16, 4, 6, 4, 2, 3, 1, 4, 6, 28, 8, 4, 6, 4 };
         size_t o = 30 + *reinterpret_cast<const uint16_t*>(&d[28]);

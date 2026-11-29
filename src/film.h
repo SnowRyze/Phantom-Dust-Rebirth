@@ -23,10 +23,18 @@ namespace pdnet::film
     // Film events with this stream number are Look records: data = the tilt as an int16 (tilt * 30000).
     constexpr uint8_t kLookStream = 200;
 
+    // The Theatre's three lists of films (the user, 2026-11-29): Recent (LocalState\pdnet\films, the newest 100 kept),
+    // Favorites (its favorites folder, never pruned) and Imported (the Films folder next to the kit's Setup.bat, where
+    // exports go too; pdlaunch makes it writable for the game).
+    enum class Shelf { Recent, Favorites, Imported };
+    std::wstring ShelfDir(Shelf shelf);
+
     // The saved films, newest first (at most `max`), as the Theatre list shows them. Unreadable files are left out.
     struct Info
     {
-        std::wstring file;    // name in LocalState\pdnet\films
+        std::wstring file;    // its name
+        std::wstring path;    // its full path (in its shelf's folder)
+        Shelf shelf = Shelf::Recent;
         std::string when;     // "Nov 13 01:45" (from the file name)
         int gameType = -1;    // the game's DAT_1405277b4: not the match type (1v1s and 2v2s both record 1); see MatchType
         int team[4]{ -1, -1, -1, -1 };
@@ -54,7 +62,7 @@ namespace pdnet::film
         std::string variant[4];
         Info() { for (auto& deck : skills) for (int16_t& id : deck) id = -1; }
     };
-    std::vector<Info> List(size_t max);
+    std::vector<Info> List(size_t max, Shelf shelf = Shelf::Recent);
     // "One-on-One" (2 players), "Tag Team" (more, in 2 teams) or "Battle Royale" (each on their own), from its players.
     const char* MatchType(const Info& info);
 
@@ -67,8 +75,14 @@ namespace pdnet::film
         std::vector<uint8_t> data;
     };
     // Reads and decodes a film (bounds-checked): its stream records in time order, and its details. False if unreadable.
+    // `file`: a full path (Info::path), or a name in the Recent folder.
     bool Load(const std::wstring& file, std::vector<Event>& events, Info& info);
 
     // Deletes a saved film (the Theater's delete, the player's choice). False if it couldn't be deleted or is being recorded.
-    bool Delete(const std::wstring& file);
+    bool Delete(const Info& film);
+    // Favorite: a Recent film moves to Favorites, an Imported one is copied there; a Favorite moves back to Recent.
+    // Returns a short result for the screen ("Added to Favorites.", ...).
+    std::string ToggleFavorite(const Info& film);
+    // Export: a copy in the Films folder next to Setup.bat (Imported). Returns a short result for the screen.
+    std::string Export(const Info& film);
 }

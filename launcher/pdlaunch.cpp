@@ -29,6 +29,8 @@
 #include <cstdarg>
 #include "modsync.h"
 #include <bcrypt.h>
+#include <aclapi.h>
+#include <sddl.h>
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "bcrypt.lib")
@@ -1432,6 +1434,42 @@ HANDLE RunGame(DWORD& pid, DWORD& tid)
     return pi.hProcess;
 }
 
+// Theatre films' Films folder (the user, 2026-11-29): next to Setup.bat (the folder above pdnet\), where the Theatre
+// exports films and reads imported ones. The game runs in an app container that may only read the kit (Setup's icacls),
+// so this folder also lets every app package (S-1-15-2-1) change files in it.
+void FilmsFolder()
+{
+    std::wstring kit = g_dir.substr(0, g_dir.size() - 1); // <kit>\pdnet
+    kit = kit.substr(0, kit.find_last_of(L'\\') + 1);
+    std::wstring films = kit + L"Films";
+    if (!CreateDirectoryW(films.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS)
+    {
+        Log(L"films: %s could not be made (%lu)", films.c_str(), GetLastError());
+        return;
+    }
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    PACL dacl = nullptr, updated = nullptr;
+    PSID packages = nullptr;
+    DWORD error = GetNamedSecurityInfoW(films.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &dacl, nullptr, &sd);
+    if (error == ERROR_SUCCESS && ConvertStringSidToSidW(L"S-1-15-2-1", &packages))
+    {
+        EXPLICIT_ACCESSW access{};
+        access.grfAccessPermissions = FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE;
+        access.grfAccessMode = GRANT_ACCESS;
+        access.grfInheritance = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
+        access.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+        access.Trustee.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
+        access.Trustee.ptstrName = static_cast<LPWSTR>(packages);
+        error = SetEntriesInAclW(1, &access, dacl, &updated);
+        if (error == ERROR_SUCCESS)
+            error = SetNamedSecurityInfoW(films.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, updated, nullptr);
+    }
+    if (updated) LocalFree(updated);
+    if (packages) LocalFree(packages);
+    if (sd) LocalFree(sd);
+    Log(error == ERROR_SUCCESS ? L"films: %s ready for the Theatre" : L"films: %s - the game may not be able to write there (%lu)", films.c_str(), error);
+}
+
 int wmain(int argc, wchar_t** argv)
 {
     wchar_t exe[MAX_PATH];
@@ -1523,6 +1561,7 @@ int wmain(int argc, wchar_t** argv)
     std::thread controllers; // until the game exits
     if (!linuxGame) controllers = std::thread(ReadControllers, pid, localState);
     std::thread keyboard(ReadKeyboard, pid, localState); // until the game exits
+    FilmsFolder();
     bool injected = Inject(pid);
     if (injected) InjectPdpl(pid, localState);
     std::thread liveMods; // until the game exits

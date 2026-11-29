@@ -2093,23 +2093,34 @@ namespace pdnet::gamepatches
         char g_filmRow[kTheatreRows][112];
         char g_filmHint[kTheatreRows][160];
         int g_filmRows = 0, g_filmPage = 0;
-        // \a5# is the Y icon (the character select's "Y Advanced"), \a2# A, \a3# B. The bar has no LB / RB icons, so the
-        // page keys are plain text.
-        const char* kTheatreBar = "\a8#Select  LB / RB Page \a2#Watch \a580r\a5#Delete \a3#Back";
+        // \a5# is the Y icon (the character select's "Y Advanced"), \a2# A, \a3# B, \a4# X. The bar has no LB / RB icons,
+        // so the page keys are plain text.
+        const char* kTheatreBar = "\a8#Select  LB / RB Page \a2#Watch \a4#Favorite \a580r\a5#Delete \a3#Back";
+        // Three lists (the user, 2026-11-29): Recent, Favorites, Imported (film::Shelf), switched with left / right. The
+        // screen always has 10 rows, so a list with fewer leaves rows blank.
+        film::Shelf g_shelf = film::Shelf::Recent;
+        const char* ShelfName(film::Shelf s) { return s == film::Shelf::Favorites ? "Favorites" : s == film::Shelf::Imported ? "Imported" : "Recent"; }
+        std::string g_theatreNotice;      // an action's result, shown as every row's hint for a while
+        ULONGLONG g_theatreNoticeUntil = 0;
 
         void StartFilmBattle(const film::Info& f); // (below)
         int FilmPages() { return g_films.empty() ? 1 : static_cast<int>((g_films.size() + kTheatreRows - 1) / kTheatreRows); }
 
         void FillFilmPage()
         {
+            bool notice = GetTickCount64() < g_theatreNoticeUntil;
             if (g_films.empty())
             {
-                sprintf_s(g_filmRow[0], "\a160wNo films yet\f\a1#\a230c\f\a0#");
-                strcpy_s(g_filmHint[0], "Every match is saved as a film. Play one, then come back.");
+                for (int r = 0; r < g_filmRows; ++r) { g_filmRow[r][0] = 0; g_filmHint[r][0] = 0; }
+                sprintf_s(g_filmRow[0], "\a160w%s: no films\f\a1#\a230c\f\a0#", ShelfName(g_shelf));
+                const char* why = g_shelf == film::Shelf::Favorites ? "X on a film in Recent or Imported adds it here. Left / Right: other lists."
+                    : g_shelf == film::Shelf::Imported ? "Put .pdfilm files in the Films folder next to Setup.bat. Left / Right: other lists."
+                    : "Every match is saved as a film. Play one, then come back. Left / Right: other lists.";
+                strcpy_s(g_filmHint[0], notice ? g_theatreNotice.c_str() : why);
                 return;
             }
-            char page[48] = "";
-            if (FilmPages() > 1) sprintf_s(page, "  (page %d of %d: LB / RB)", g_filmPage + 1, FilmPages());
+            char page[96];
+            sprintf_s(page, "  [%s, page %d of %d. Left / Right: lists. View / C: export]", ShelfName(g_shelf), g_filmPage + 1, FilmPages());
             for (int r = 0; r < g_filmRows; ++r)
             {
                 size_t i = static_cast<size_t>(g_filmPage) * kTheatreRows + r;
@@ -2128,7 +2139,8 @@ namespace pdnet::gamepatches
                 else strcpy_s(label, f.when.empty() ? "Film" : f.when.c_str());
                 if (f.lobbySession) sprintf_s(lobby, " %s, lobby %.8s.", f.when.c_str(), f.lobby.empty() ? "offline" : f.lobby.c_str() + (f.lobby.size() > 10 ? 2 : 0));
                 _snprintf_s(g_filmRow[r], _TRUNCATE, "\a160w%s\f\a1#\a230c%s %s\f\a0#", label, type, length);
-                _snprintf_s(g_filmHint[r], _TRUNCATE, "%s on stage %d: %s.%s Y / Delete: delete it.%s", type, f.stage, f.players.empty() ? "players not recorded" : f.players.c_str(), lobby, page);
+                if (notice) { strcpy_s(g_filmHint[r], g_theatreNotice.c_str()); continue; }
+                _snprintf_s(g_filmHint[r], _TRUNCATE, "%s on stage %d: %s.%s%s", type, f.stage, f.players.empty() ? "players not recorded" : f.players.c_str(), lobby, page);
             }
         }
 
@@ -2138,10 +2150,26 @@ namespace pdnet::gamepatches
         ULONGLONG g_deleteAskedAt = 0;
         void RefreshFilmRows()
         {
-            g_films = film::List(kTheatreFilms);
+            g_shelf = film::Shelf::Recent;
+            g_films = film::List(kTheatreFilms, g_shelf);
             g_filmPage = 0;
-            g_filmRows = g_films.empty() ? 1 : (std::min)(kTheatreRows, static_cast<int>(g_films.size()));
+            g_filmRows = kTheatreRows; // every list fits the same window
+            g_theatreNoticeUntil = 0;
             FillFilmPage();
+        }
+
+        // The list shown again from its folder (after a list switch, favorite, export), on the same page if it's still there.
+        void ReloadShelf()
+        {
+            g_films = film::List(g_shelf == film::Shelf::Recent ? kTheatreFilms : 1000, g_shelf);
+            if (g_filmPage >= FilmPages()) g_filmPage = FilmPages() - 1;
+            FillFilmPage();
+        }
+
+        void TheatreNotice(const std::string& text)
+        {
+            g_theatreNotice = text;
+            g_theatreNoticeUntil = GetTickCount64() + 4000;
         }
 
         void TurnFilmPage(int step)
@@ -3441,6 +3469,45 @@ namespace pdnet::gamepatches
         int ListCursorRow(int rows); // (below)
         int TheatreCursorRow() { return ListCursorRow(g_filmRows); }
 
+        // Left / Right: the next list (Recent, Favorites, Imported); X / F: favorite (or take out of Favorites); View / C:
+        // export to the Films folder next to Setup.bat. Each acts once per press.
+        void TheatreShelves()
+        {
+            static bool held[4] = {}; // left, right, X, View
+            uint8_t keys[256];
+            bool haveKeys = KeysHeld(keys);
+            bool now[4] = { AnyPadHolds(0x100) || (haveKeys && keys[VK_LEFT]), AnyPadHolds(0x200) || (haveKeys && keys[VK_RIGHT]),
+                            AnyPadHolds(0x10) || (haveKeys && keys['F']), AnyPadHolds(0x2) || (haveKeys && keys['C']) };
+            bool pressed[4];
+            for (int i = 0; i < 4; ++i) { pressed[i] = now[i] && !held[i]; held[i] = now[i]; }
+            static bool noticeShown = false; // an old notice gives the hints back
+            bool notice = GetTickCount64() < g_theatreNoticeUntil;
+            if (noticeShown && !notice) FillFilmPage();
+            noticeShown = notice;
+            auto sound = [](int64_t which) { int64_t s[2] = { which, 0 }; reinterpret_cast<InputFn>(At(0x140261750))(s); };
+            if (pressed[0] || pressed[1])
+            {
+                int next = (static_cast<int>(g_shelf) + (pressed[1] ? 1 : 2)) % 3;
+                g_shelf = static_cast<film::Shelf>(next);
+                g_filmPage = 0;
+                g_deleteRow = -1;
+                g_theatreNoticeUntil = 0;
+                sound(37);
+                ReloadShelf();
+                Log(L"theatre: %S (%zu films)", ShelfName(g_shelf), g_films.size());
+                return;
+            }
+            if (!pressed[2] && !pressed[3]) return;
+            int row = TheatreCursorRow();
+            size_t pick = static_cast<size_t>(g_filmPage) * kTheatreRows + row;
+            if (row < 0 || row >= kTheatreRows || pick >= g_films.size()) { sound(1); return; }
+            film::Info f = g_films[pick];
+            std::string result = pressed[2] ? film::ToggleFavorite(f) : film::Export(f);
+            sound(result.find("Couldn't") == 0 || result.find("can't") != std::string::npos ? 1 : 0);
+            TheatreNotice(result);
+            ReloadShelf();
+        }
+
         void TheatreDelete()
         {
             static bool held = false;
@@ -3468,8 +3535,7 @@ namespace pdnet::gamepatches
                 return;
             }
             g_deleteRow = -1;
-            std::wstring file = g_films[pick].file;
-            if (film::Delete(file))
+            if (film::Delete(g_films[pick]))
             {
                 g_films.erase(g_films.begin() + static_cast<std::ptrdiff_t>(pick));
                 if (g_filmPage >= FilmPages()) g_filmPage = FilmPages() - 1;
@@ -3554,6 +3620,7 @@ namespace pdnet::gamepatches
                 held[0] = next;
                 held[1] = previous;
                 TheatreDelete();
+                TheatreShelves();
                 // A: the film on the highlighted row. The window's cursor is its +0x12 (FUN_14024b000 moves it), the screen's
                 // window the manager's +0x10402; pdnet's rows are the window's only rows, so the cursor is the row. A is kept
                 // from the script (it would run the row's old action).
@@ -4524,7 +4591,7 @@ namespace pdnet::gamepatches
         {
             uint8_t* save = *reinterpret_cast<uint8_t**>(At(0x1404bec10));
             int index = save ? *reinterpret_cast<int32_t*>(save + 0x3b08) : -1;
-            if (!labtests::QueueFilm(f.file) || !CopyArsenalToOpponent(index))
+            if (!labtests::QueueFilm(f.path) || !CopyArsenalToOpponent(index))
             {
                 Log(L"theatre: the film's battle couldn't start");
                 return;
