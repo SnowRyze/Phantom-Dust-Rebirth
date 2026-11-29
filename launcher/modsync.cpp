@@ -1191,6 +1191,14 @@ namespace modsync
             uint64_t newestTime = 0;
             std::string id = CleanId(Utf8(d.name));
             const LobbyMod* l = lobbyStart ? lobbyEntry(id) : nullptr;
+            // A download of a mod taken out of the catalog stays on disk but isn't listed (mod-test and
+            // twister-collision-mod still showed in the Mods list). With no catalog at all (none read, no earlier copy)
+            // everything stored is listed as before; a lobby start still uses the lobby's mods.
+            if (!catalog.empty() && !inCatalog.count(id) && !l)
+            {
+                log(L"mods: %S isn't in the catalog any more - not listed (its download stays in modstore\\%s)", id.c_str(), d.name.c_str());
+                continue;
+            }
             // Which download: a lobby start's release; else the newest release GitHub gave (releases.txt), whose file is
             // <tag>.<ext>; else the newest file. (By file time alone, a PC whose clock had gone back kept an older release:
             // Aquarium 0.1 over the 0.2 just downloaded, Experimental 192.)
