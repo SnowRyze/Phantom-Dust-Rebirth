@@ -1122,6 +1122,9 @@ namespace pdnet::gamepatches
             if (current == kLabMenu && g_labAfterTest.exchange(false))
             {
                 Log(L"menu: back from the Lab after Test Arsenal - to the multiplayer menu (the battle is under it)");
+                // The battle (livedbtl) freed the multiplayer textures; after a real match the next menu (54) loads them
+                // again, but this way skips it, so every menu behind it was black (the user, after a Theatre film).
+                LoadMultiplayerTextures();
                 *At(0x1404bbc34) = 0;
                 return g_pushMenu(manager, kMultiplayerMenu, 0);
             }
