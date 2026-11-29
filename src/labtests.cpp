@@ -495,14 +495,46 @@ namespace pdnet::labtests
             }
         }
 
+        // The HUD shows its player's lock-on target: when the camera block says a lock is on (object +0x13f1c, with +0x13f10
+        // != 1 and the block +0x14210 ready), it reads the targetable object DAT_1404bcb50[object +0x13f20] and its +0xb8 with
+        // no check (FUN_140150c30); the game's own targeting (FUN_140252a20) checks the index first. On the AI's block it
+        // pointed at an empty entry (PDUWP+0x15145e, 2026-11-14); on this PC's own player, partner lock turned off while the
+        // player was down left the lock flag on with no target (index -1: the read 0x2000000b7), and the game crashed on the
+        // first HUD frame after a revive (cardinalgate_, Stable 17, 2026-12-02). For every draw, a lock that doesn't lead to
+        // a real target is off, and put back afterwards.
+        struct HudLockGuard
+        {
+            int32_t* lockOn = nullptr;
+            int32_t saved = 0;
+            explicit HudLockGuard(uint8_t* object)
+            {
+                if (!object) return;
+                lockOn = reinterpret_cast<int32_t*>(object + 0x13f1c);
+                saved = *lockOn;
+                if (saved == 0) return;
+                int32_t index = Field<int32_t>(object, 0x13f20);
+                uint8_t* targetable = index >= 0 && index < 32 ? reinterpret_cast<uint8_t**>(At(0x1404bcb50))[index] : nullptr;
+                if (!targetable || !*reinterpret_cast<uint8_t**>(targetable + 0xb8)) *lockOn = 0;
+            }
+            ~HudLockGuard() { if (lockOn) *lockOn = saved; }
+            HudLockGuard(const HudLockGuard&) = delete;
+            HudLockGuard& operator=(const HudLockGuard&) = delete;
+        };
+
         void GameHud(int64_t hud)
         {
             int local = LocalSlot();
             bool following = g_deadOn && !g_freeCam && g_deadTarget >= 0 && PlayerObject(g_deadTarget);
-            if (!g_viewOverridden && !following) { g_hudDraw(hud); return; }
+            if (!g_viewOverridden && !following)
+            {
+                HudLockGuard guard(PlayerObject(local));
+                g_hudDraw(hud);
+                return;
+            }
             if (!following)
             {
                 // The free camera: own HUD, everyone tagged. The Lab camera test (F6): the watched player untagged.
+                HudLockGuard guard(PlayerObject(local));
                 HudWithTags(hud, local, g_deadOn && g_freeCam ? -1 : g_viewSlot);
                 return;
             }
@@ -518,24 +550,11 @@ namespace pdnet::labtests
             if (remote)
                 for (int i = 0; i < 4; ++i) { owners[i] = Field<int32_t>(record, 0x384 + i * 0x50); Field<int32_t>(record, 0x384 + i * 0x50) = -1; }
             if (remote) RemoteHandBadges(g_deadTarget, record);
-            // The HUD also shows the "local" player's lock-on target: when its camera block says a lock is on (object +0x13f1c,
-            // with +0x13f10 != 1 and the block +0x14210 ready), it reads the targetable object DAT_1404bcb50[object +0x13f20] and
-            // its +0xb8 with no check. The game keeps that block only for this PC's own player; on the AI it pointed at an
-            // empty entry and the game crashed (PDUWP+0x15145e, 2026-11-14). For the draw, a lock that doesn't lead to a real
-            // target is turned off.
-            int32_t& lockOn = Field<int32_t>(watched, 0x13f1c);
-            int32_t savedLock = lockOn;
-            if (lockOn != 0)
-            {
-                int32_t index = Field<int32_t>(watched, 0x13f20);
-                uint8_t* targetable = index >= 0 && index < 32 ? reinterpret_cast<uint8_t**>(At(0x1404bcb50))[index] : nullptr;
-                if (!targetable || !*reinterpret_cast<uint8_t**>(targetable + 0xb8)) lockOn = 0;
-            }
+            HudLockGuard guard(watched); // the game keeps the lock block only for this PC's own player
             auto& slot = Var<int32_t>(0x1404bbe00);
             slot = g_deadTarget;
             HudWithTags(hud, g_deadTarget, g_filmShown ? -1 : g_deadTarget); // a film's review tags the watched player too
             slot = local;
-            lockOn = savedLock;
             if (remote)
                 for (int i = 0; i < 4; ++i) Field<int32_t>(record, 0x384 + i * 0x50) = owners[i];
         }
