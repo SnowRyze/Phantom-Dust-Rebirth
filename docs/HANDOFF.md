@@ -108,6 +108,8 @@ Ideas, not planned (notes in the change log and reference notes):
 
 ## November 2026
 
+Crash on revive after partner lock (2026-12-02 log of cardinalgate_, Stable 17, Tag Team): down, they pressed RB (lock onto partner on, then off); partner lock's Unlock set the target block's index to -1 but left +0xc (a target is held) on, and the game's own target update skips the block while the player is down. Revived, the first HUD frame (FUN_140150c30) read the targetable entry -1 with no check and crashed (PDUWP+0x15145e, reading 0x2000000b7). Unlock now clears +0xc too, and the HUD hook turns off, for each draw, any lock that doesn't lead to a real target, on this PC's player as well as a watched one (it was only for the watched one).
+
 Stable 17.0.5 (2026-11-30, update zip only, at the user's word): Nui's pull request 28 (lobby joining: a lobby's mods synced before joining behind a "Syncing mods" pop-up, no red hand in the lobby; same release tag counts as the same mod; a root .json no longer boot-only, so Ashes2Dust loads live; a game closed before the title screen no longer means safe mode) cherry-picked onto branch stable (48ec723, cleanly; compiled before the push). It covers the joiners stuck on the red hand behind eat's replaced Ashes2Dust copy.
 
 The 17.0.1 skill-pack overwrite check taken out again (2026-11-30, Stable 17.0.4, at the user's word). It was a guess (no log ever showed it), the glitch it was meant for was the replaced Ashes2Dust release (17.0.3), and Nui pointed out that the game writes its own skill data back on purpose in single player and the skill preview, where the check would have loaded the packs again. SkillPackLoader is as it was in Stable 17.

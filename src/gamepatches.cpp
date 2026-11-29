@@ -7636,12 +7636,14 @@ namespace pdnet::gamepatches
             return -1;
         }
 
-        // The target block's fields (int offsets): +0x4 locked on, +0x10 target, +0x14 aiming at it this frame. The
-        // player's pad bits (FUN_140256580): +0x1425c held, +0x14264 pressed this frame; 0x800 = lock on / off
-        // (FUN_140252a20), 0x400 = switch target (FUN_1402531d0).
+        // The target block's fields (int offsets): +0x4 locked on, +0xc a target is held (the HUD draws it), +0x10 target,
+        // +0x14 aiming at it this frame. The player's pad bits (FUN_140256580): +0x1425c held, +0x14264 pressed this frame;
+        // 0x800 = lock on / off (FUN_140252a20), 0x400 = switch target (FUN_1402531d0). +0xc is cleared too: while the player
+        // is down the game's update skips the block, so +0xc stayed on with target -1 and the HUD read entry -1 on revive.
         void Unlock(uint8_t* target)
         {
             *reinterpret_cast<int32_t*>(target + 0x4) = 0;
+            *reinterpret_cast<int32_t*>(target + 0xc) = 0;
             *reinterpret_cast<int32_t*>(target + 0x10) = -1;
             *reinterpret_cast<int32_t*>(target + 0x14) = 0;
         }
