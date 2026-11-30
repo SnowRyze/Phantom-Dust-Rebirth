@@ -792,12 +792,10 @@ namespace pdnet::mpsd
                 std::optional<lobbies::Lobby> lobby;
                 if (created)
                 {
-                    doc.mods = mods::LobbyTag(); // this start's gameplay mods go with the lobby (PD_MODS); then it's Unrated
-                    if (!doc.mods.empty())
-                    {
-                        doc.rated = 0;
-                        Log(L"xsapi-pdnet: hosting with mods: %S (Unrated)", doc.mods.c_str());
-                    }
+                    // This start's gameplay mods go with the lobby (PD_MODS). They no longer make it Unrated (the user,
+                    // 2026-12-04): the lobby's Rating option decides, as for a lobby without mods.
+                    doc.mods = mods::LobbyTag();
+                    if (!doc.mods.empty()) Log(L"xsapi-pdnet: hosting with mods: %S", doc.mods.c_str());
                     lobby = lobbies::Create(lobbyId, Bucket(doc.scid, doc.templateName), doc.maxMembers, SessionAttributes(doc), MemberAttributes(*mine));
                     if (!lobby) lobby = lobbies::Join(lobbyId, MemberAttributes(*mine)); // the id is taken: someone made it first
                     if (!lobby) Log(L"xsapi-pdnet: could not create the lobby for %s/%s; the session is local to this PC", doc.templateName.c_str(), doc.sessionName.c_str());
@@ -932,7 +930,6 @@ namespace pdnet::mpsd
         if (doc.search) handle.created = doc.search->created;
         if (!Ticks(handle.created)) handle.created = winrt::clock::now();
         if (auto limit = handle.numbers.find(L"ratinglimit"); limit != handle.numbers.end()) doc.rated = limit->second != 0 ? 1 : 0;
-        if (!doc.mods.empty()) doc.rated = 0; // a lobby with gameplay mods is Unrated, whatever its Rating option says
         doc.search = std::move(handle);
         if (doc.shared && lobbies::Available())
         {
