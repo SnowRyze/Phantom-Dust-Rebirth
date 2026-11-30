@@ -2686,7 +2686,10 @@ namespace pdnet::gamepatches
         // The Settings screen shows three rows: Starting Health, Starting Aura, Aura Refill. Left / right changes them when
         // this PC hosts the lobby (saved in pdnet.ini at once and sent to the lobby); for the others they show the host's.
         constexpr int kCustomRows = 3;
-        constexpr int kHealthSteps[] = { 5, 10, 15, 20, 25, 30, 35, 40, 50, 60, 70, 80, 90, 99 };
+        // At most 60: the HUD draws health as rings of 20 in three colours (FUN_140155310, ring (max - 1) / 20 picks the
+        // colour from a 3-entry list); 70 read past it and crashed the game at 0x1401560f9 (Experimental 217).
+        constexpr int kMaxHealth = 60;
+        constexpr int kHealthSteps[] = { 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60 };
         constexpr int kRefillSteps[] = { 5, 10, 15, 20 };
         char g_customRow[kCustomRows][96], g_customHint[kCustomRows][128];
         const char* kCustomBar = "\a8#Select \a7#Change \a580r\a3#Back";
@@ -2695,7 +2698,7 @@ namespace pdnet::gamepatches
         MatchSettings OwnMatch()
         {
             const Config& c = GetConfig();
-            return { c.matchHealth, c.matchAura, c.matchRefill };
+            return { (std::min)(c.matchHealth, kMaxHealth), c.matchAura, c.matchRefill };
         }
 
         void RefreshCustomRows()
@@ -2711,7 +2714,7 @@ namespace pdnet::gamepatches
             for (int r = 0; r < kCustomRows; ++r) sprintf_s(g_customRow[r], "\a160w%s\f\a1#\a230c%s\f\a0#", labels[r], value[r]);
             bool mine = g_matchMine;
             const char* who = mine ? "" : " Set by the lobby host.";
-            sprintf_s(g_customHint[0], "Health every player starts with (default 20).%s%s", who, m.Custom() ? " Unrated." : "");
+            sprintf_s(g_customHint[0], "Health every player starts with (default 20, at most 60).%s%s", who, m.Custom() ? " Unrated." : "");
             sprintf_s(g_customHint[1], "Aura every player starts with (default 0).%s%s", who, m.Custom() ? " Unrated." : "");
             sprintf_s(g_customHint[2], "Aura refill speed, on top of the arsenal case's (default x1.0).%s%s", who, m.Custom() ? " Unrated." : "");
         }
@@ -9254,7 +9257,7 @@ namespace pdnet::gamepatches
     {
         MatchSettings s;
         int h = 20, a = 0, r = 10;
-        if (sscanf_s(attribute.c_str(), "%d,%d,%d", &h, &a, &r) == 3) s = { (std::clamp)(h, 5, 99), (std::clamp)(a, 0, 10), (std::clamp)(r, 5, 20) };
+        if (sscanf_s(attribute.c_str(), "%d,%d,%d", &h, &a, &r) == 3) s = { (std::clamp)(h, 5, kMaxHealth), (std::clamp)(a, 0, 10), (std::clamp)(r, 5, 20) };
         bool changed;
         {
             std::lock_guard guard(g_matchLock);
