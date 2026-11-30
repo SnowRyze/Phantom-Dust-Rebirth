@@ -8779,6 +8779,57 @@ namespace pdnet::gamepatches
 
     namespace
     {
+        // Moving objects for custom stages (the Blender add-on's "Always Animate" and "Break to Animate" objects). Two
+        // category 2 types the game leaves empty (its creator table at 0x1403ee870, one function per type, 78 entries,
+        // has no function for 60 or 61) get the container's class (2-6, pdStageObjRep06: an AMvan object that plays the
+        // object animation of its broken state and moves its collision with the model's joints):
+        //   2-60 Always Animate: broken by itself on its first update, so its animation runs from the start of the map;
+        //   2-61 Break to Animate: the container as it is, its animation starts when it is broken.
+        // Every PC (and the Theatre) breaks 2-60 itself the same way, so nothing about it goes over the network.
+        // The break is the game's own (FUN_1401fdc60, what a hit that breaks an object calls: takes the collision of
+        // the old state away, runs the class's break, vtable +0xd0, and puts in the collision of the new state); it is
+        // run from the object update (FUN_1401fdd20, every stage object, every frame) while the object is unbroken
+        // (state, +0x58, is 0). The hit it is given is empty: no pieces fly, as none are wanted.
+        constexpr uint64_t kObjectCreators = 0x1403ee870, kCreateContainer = 0x1401e3a80;
+        constexpr uint64_t kObjectUpdate = 0x1401fdd20, kBreakObject = 0x1401fdc60;
+        constexpr uint8_t kAlwaysAnimate = 60, kBreakToAnimate = 61;
+        void* g_objectUpdate = nullptr; // the trampoline: the game's object update
+
+        void HookedObjectUpdate(uint8_t* object)
+        {
+            if (object && object[0x4c] == 2 && object[0x4d] == kAlwaysAnimate && *reinterpret_cast<uint32_t*>(object + 0x58) == 0)
+            {
+                alignas(16) uint8_t hit[0x100] = {};
+                hit[0] = 2;
+                reinterpret_cast<void (*)(uint8_t*, uint8_t*, uint8_t)>(At(kBreakObject))(object, hit, 0);
+            }
+            reinterpret_cast<void (*)(uint8_t*)>(g_objectUpdate)(object);
+        }
+
+        void MovingObjects()
+        {
+            auto table = reinterpret_cast<uint64_t*>(At(kObjectCreators));
+            const uint64_t container = reinterpret_cast<uint64_t>(At(kCreateContainer));
+            if (table[6] != container || table[kAlwaysAnimate] || table[kBreakToAnimate])
+            {
+                Log(L"gamepatch: moving objects skipped - the game code is not what this pdnet expects");
+                return;
+            }
+            g_objectUpdate = InlineHookBytes(kObjectUpdate, { 0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0x01 },
+                                             { 0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0x01 },
+                                             reinterpret_cast<void*>(&HookedObjectUpdate), L"moving objects");
+            if (!g_objectUpdate) return;
+            DWORD old = 0;
+            if (!VirtualProtect(&table[kAlwaysAnimate], 16, PAGE_READWRITE, &old))
+            {
+                Log(L"gamepatch: moving objects failed (VirtualProtect error %lu)", GetLastError());
+                return;
+            }
+            table[kAlwaysAnimate] = table[kBreakToAnimate] = container;
+            VirtualProtect(&table[kAlwaysAnimate], 16, old, &old);
+            Log(L"gamepatch: moving objects: 2-60 Always Animate and 2-61 Break to Animate on");
+        }
+
         // The game keeps running while its window is hidden (the user, 2026-11-22: alt-tabbed players hung others' joins
         // and, after a while, got players dropped from the lobby). The game's main loop (FUN_1400087c0, the usual Store
         // app loop) only updates the game while its "window visible" flag (+0x41, set from CoreWindow's VisibilityChanged)
@@ -8808,6 +8859,7 @@ namespace pdnet::gamepatches
             SafeMultiplayerUpdate();
             WatchPeerDrops();
             FixReplacedPeers();
+            MovingObjects();     // 2-60 / 2-61 for custom stages
             labtests::Install(); // the dead camera and Theatre playback
             film::Start();       // Theatre films: every online match is recorded
             {
