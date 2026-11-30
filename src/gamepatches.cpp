@@ -3856,13 +3856,22 @@ namespace pdnet::gamepatches
             if (menu != kSettingsMenu) return;
             int texts = RelabelScript(script, kSettingsTexts, std::size(kSettingsTexts)), patched = PatchSettingsScript(script);
             g_settingsScript = script;
-            static constexpr Relabel kToTheatre[] = { { "ONLINE SETTINGS", "LIBRARY" } },
-                kToMods[] = { { "ONLINE SETTINGS", "MODS" } }, kToCustom[] = { { "ONLINE SETTINGS", "LOBBY SETTINGS" } },
-                kToSettings[] = { { "LIBRARY", "ONLINE SETTINGS" }, { "IMPORTED", "ONLINE SETTINGS" }, { "FAVORITES", "ONLINE SETTINGS" }, { "MODS", "ONLINE SETTINGS" }, { "LOBBY SETTINGS", "ONLINE SETTINGS" } };
-            RelabelScript(script, kToSettings, std::size(kToSettings));
-            if (g_theatre) RelabelScript(script, kToTheatre, 1);
-            else if (g_modsList) RelabelScript(script, kToMods, 1);
-            else if (g_customMatch) RelabelScript(script, kToCustom, 1);
+            static constexpr Relabel kToMods[] = { { "ONLINE SETTINGS", "MODS" } }, kToCustom[] = { { "ONLINE SETTINGS", "LOBBY SETTINGS" } },
+                kToSettings[] = { { "LIBRARY", "ONLINE SETTINGS" }, { "IMPORTED", "ONLINE SETTINGS" }, { "FAVORITES", "ONLINE SETTINGS" }, { "THEATRE", "ONLINE SETTINGS" }, { "MODS", "ONLINE SETTINGS" }, { "LOBBY SETTINGS", "ONLINE SETTINGS" } };
+            // Every 50 ms: the Theatre's title follows its list (ShowShelfTitle); anything else goes back first.
+            if (g_theatre)
+            {
+                const char* title = ShelfTitle(g_shelf); // straight to it: never through another text (that flickers)
+                const Relabel toTheatre[] = { { "ONLINE SETTINGS", title }, { "MODS", title }, { "LOBBY SETTINGS", title }, { "THEATRE", title } };
+                RelabelScript(script, toTheatre, std::size(toTheatre));
+                ShowShelfTitle();
+            }
+            else
+            {
+                RelabelScript(script, kToSettings, std::size(kToSettings));
+                if (g_modsList) RelabelScript(script, kToMods, 1);
+                else if (g_customMatch) RelabelScript(script, kToCustom, 1);
+            }
             if (fresh) Log(L"gamepatch: Settings menu (was Xbox Live Options): %d text(s), A button %s", texts, patched ? L"changes settings" : L"left as it is (script not as expected)");
         }
 
