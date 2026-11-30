@@ -796,6 +796,9 @@ namespace pdnet::mpsd
                 std::optional<lobbies::Lobby> lobby;
                 if (created)
                 {
+                    // Every lobby this PC opens starts with the default Lobby Settings (the user, 2026-11-29), before
+                    // its member attributes (PD_MATCH, PD_BODYTAGS) are made below.
+                    if (doc.templateName == L"SearchableGame") gamepatches::ResetLobbySettings();
                     doc.mods = mods::LobbyTag(); // this start's gameplay mods go with the lobby (PD_MODS); then it's Unrated
                     if (!doc.mods.empty())
                     {
@@ -1071,6 +1074,7 @@ namespace pdnet::scores
                 std::string lobbyId = mpsd::U8(mpsd::LobbyIdFor(s->Key()));
                 lobbies::Changes member;
                 member.set["PD_MATCH"] = gamepatches::MatchSettingsAttribute();
+                member.set["PD_BODYTAGS"] = GetConfig().nametagsOnBodies ? "1" : "0";
                 bool ok = lobbies::Update(lobbyId, lobbies::Changes{}, member);
                 Log(L"xsapi-pdnet: Custom Settings %S sent to lobby %S%s", member.set["PD_MATCH"].c_str(), lobbyId.c_str(), ok ? L"" : L" - FAILED");
             }

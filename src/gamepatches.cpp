@@ -1665,7 +1665,7 @@ namespace pdnet::gamepatches
                     {
                         int64_t renamed[8];
                         memcpy(renamed, args, sizeof(renamed));
-                        renamed[0] = reinterpret_cast<int64_t>("Custom Settings");
+                        renamed[0] = reinterpret_cast<int64_t>("Lobby Settings");
                         return g_addItem(renamed);
                     }
                     // Only the scoreboard menu adds $LEADERBOARD_ items.
@@ -2474,12 +2474,12 @@ namespace pdnet::gamepatches
         constexpr Colour kColours[] = { { "Yellow", 0xFFE600 }, { "Red", 0xFF5A5A }, { "Blue", 0x4FB4FF }, { "Green", 0x5AFF6E },
                                         { "Purple", 0xB46EFF }, { "Orange", 0xFFA03C }, { "Cyan", 0x3CF0FF }, { "Pink", 0xFF78C8 },
                                         { "White", 0xFFFFFF } };
-        enum SettingRow { kName, kVoiceMode, kPartnerAim, kBodyTags, kDeadColour, kAllyColour, kEnemyColour, kSplashVolume,
+        enum SettingRow { kName, kVoiceMode, kPartnerAim, kDeadColour, kAllyColour, kEnemyColour, kSplashVolume,
                           kDiscordLobby, kDiscordPlayers, kSettingRows };
         char g_rowText[kSettingRows][80];
         char g_optionText[kSettingRows][96]; // the rows as the Options screen shows them (RefreshSettingRows)
         constexpr int kFirstOptionRow = 3;   // after Cross Play (1) and Voice Chat (2)
-        const char* kOptionLabels[kSettingRows] = { "Name", "Voice Mode", "Partner Aim", "Body Tags", "Dead Colour", "Ally Colour", "Foe Colour",
+        const char* kOptionLabels[kSettingRows] = { "Name", "Voice Mode", "Partner Aim", "Dead Colour", "Ally Colour", "Foe Colour",
                                                     "Logo Volume", "Discord Lobby", "Discord Join" };
         std::atomic<bool> g_typingName{ false };
         std::atomic<bool> g_settingsDirty{ false }; // changed in the Settings screen since it opened or was last saved
@@ -2518,7 +2518,6 @@ namespace pdnet::gamepatches
             sprintf_s(g_rowText[kName], "Name: %s", name.c_str());
             sprintf_s(g_rowText[kVoiceMode], "Voice mode: %s", c.voiceClassic ? "Classic" : "Modern");
             sprintf_s(g_rowText[kPartnerAim], "Partner aim: %s", c.partnerClassic ? "Classic" : "Modern");
-            sprintf_s(g_rowText[kBodyTags], "Nametags on bodies: %s", onOff(c.nametagsOnBodies));
             sprintf_s(g_rowText[kDeadColour], "Dead colour: %s", ColourName(c.deadNametagColor).c_str());
             sprintf_s(g_rowText[kAllyColour], "Teammate colour: %s", ColourName(c.allyNametagColor).c_str());
             sprintf_s(g_rowText[kEnemyColour], "Opponent colour: %s", ColourName(c.enemyNametagColor).c_str());
@@ -2539,7 +2538,6 @@ namespace pdnet::gamepatches
             case kName: return "Left / right, then type a new name: Enter keeps it, Esc drops it.";
             case kVoiceMode: return "Modern: Mic mutes only you. Classic: Off mutes everyone.";
             case kPartnerAim: return "Modern: RB locks onto partner. Classic: RB adds them to switch target.";
-            case kBodyTags: return "Defeated players keep their nametag (Tag Team; the host's applies).";
             case kDeadColour: return "Nametag colour of a defeated player.";
             case kAllyColour: return "Nametag colour of your teammates (Tag Team).";
             case kEnemyColour: return "Nametag colour of your opponents.";
@@ -2626,7 +2624,6 @@ namespace pdnet::gamepatches
                 break;
             case kVoiceMode: c.voiceClassic = !c.voiceClassic; break;
             case kPartnerAim: c.partnerClassic = !c.partnerClassic; break;
-            case kBodyTags: c.nametagsOnBodies = !c.nametagsOnBodies; UseOwnSettings(); break;
             case kDeadColour: c.deadNametagColor = NextColour(c.deadNametagColor, direction); break;
             case kAllyColour: c.allyNametagColor = NextColour(c.allyNametagColor, direction); break;
             case kEnemyColour: c.enemyNametagColor = NextColour(c.enemyNametagColor, direction); break;
@@ -2706,7 +2703,7 @@ namespace pdnet::gamepatches
         // ---- Lobby Custom Settings ----
         // The Settings screen shows three rows: Starting Health, Starting Aura, Aura Refill. Left / right changes them when
         // this PC hosts the lobby (saved in pdnet.ini at once and sent to the lobby); for the others they show the host's.
-        constexpr int kCustomRows = 4;
+        constexpr int kCustomRows = 7;
         constexpr int kDebrisSteps[] = { -1, -2, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 }; // the default first
         // At most 60: the HUD draws health as rings of 20 in three colours (FUN_140155310, ring (max - 1) / 20 picks the
         // colour from a 3-entry list); 70 read past it and crashed the game at 0x1401560f9 (Experimental 217).
@@ -2722,6 +2719,8 @@ namespace pdnet::gamepatches
             const Config& c = GetConfig();
             MatchSettings m{ (std::min)(c.matchHealth, kMaxHealth), c.matchAura, c.matchRefill };
             m.debris = c.matchDebris;
+            m.nametags = c.matchNametags;
+            m.lockOn = c.matchLockOn;
             return m;
         }
 
@@ -2738,7 +2737,11 @@ namespace pdnet::gamepatches
             else if (m.debris == -2) strcpy_s(value[3], "None (no hit)");
             else if (m.debris == 0) strcpy_s(value[3], "None (knockdown)");
             else sprintf_s(value[3], "%d", m.debris);
-            const char* labels[kCustomRows] = { "Starting Health", "Starting Aura", "Aura Refill", "Debris Damage" };
+            strcpy_s(value[4], m.nametags ? "On" : "Off");
+            strcpy_s(value[5], g_bodyTags ? "On" : "Off"); // the lobby host's (PD_BODYTAGS), or this PC's own when it hosts
+            strcpy_s(value[6], m.lockOn ? "On" : "Off");
+            const char* labels[kCustomRows] = { "Starting Health", "Starting Aura", "Aura Refill", "Debris Damage", "Nametags",
+                                                "Nametags on Bodies", "Lock-On" };
             for (int r = 0; r < kCustomRows; ++r) sprintf_s(g_customRow[r], "\a160w%s\f\a1#\a230c%s\f\a0#", labels[r], value[r]);
             bool mine = g_matchMine;
             const char* who = mine ? "" : " Set by the lobby host.";
@@ -2746,6 +2749,9 @@ namespace pdnet::gamepatches
             sprintf_s(g_customHint[1], "Aura every player starts with (default 0).%s%s", who, m.Custom() ? " Unrated." : "");
             sprintf_s(g_customHint[2], "Aura refill speed, on top of the arsenal case's (default x1.0).%s%s", who, m.Custom() ? " Unrated." : "");
             sprintf_s(g_customHint[3], "Damage from flying debris: Base (by piece size), none, or the same for every piece.%s%s", who, m.Custom() ? " Unrated." : "");
+            sprintf_s(g_customHint[4], "Players' nametags in the match (default On).%s%s", who, m.Custom() ? " Unrated." : "");
+            sprintf_s(g_customHint[5], "Defeated players keep their nametag (Tag Team; default On).%s", who);
+            sprintf_s(g_customHint[6], "Locking onto a target (default On). Off: aim without a lock.%s%s", who, m.Custom() ? " Unrated." : "");
         }
 
         int StepIn(const int* steps, size_t n, int now, int direction)
@@ -2771,11 +2777,18 @@ namespace pdnet::gamepatches
                 for (int i = 0; i < static_cast<int>(std::size(kDebrisSteps)); ++i) if (kDebrisSteps[i] == c.matchDebris) at = i;
                 c.matchDebris = kDebrisSteps[(std::clamp)(at + direction, 0, static_cast<int>(std::size(kDebrisSteps)) - 1)];
             }
+            else if (row == 4) c.matchNametags = !c.matchNametags; // On / Off: either direction switches it
+            else if (row == 5) { c.nametagsOnBodies = !c.nametagsOnBodies; UseOwnSettings(); }
+            else if (row == 6) c.matchLockOn = !c.matchLockOn;
             else return;
+            auto onOff = [](bool on) { return std::string(on ? "on" : "off"); };
             SaveSettings({ { "match_health", std::to_string(c.matchHealth) }, { "match_aura", std::to_string(c.matchAura) },
-                           { "match_refill", std::to_string(c.matchRefill) }, { "match_debris", std::to_string(c.matchDebris) } });
+                           { "match_refill", std::to_string(c.matchRefill) }, { "match_debris", std::to_string(c.matchDebris) },
+                           { "match_nametags", onOff(c.matchNametags) }, { "match_lockon", onOff(c.matchLockOn) },
+                           { "nametags_on_bodies", onOff(c.nametagsOnBodies) } });
             RefreshCustomRows();
-            Log(L"gamepatch: Custom Settings: health %d, Aura %d, refill x%.1f, debris %d%s", c.matchHealth, c.matchAura, c.matchRefill / 10.0, c.matchDebris,
+            Log(L"gamepatch: Custom Settings: health %d, Aura %d, refill x%.1f, debris %d, nametags %s, bodies %s, lock-on %s%s", c.matchHealth,
+                c.matchAura, c.matchRefill / 10.0, c.matchDebris, c.matchNametags ? L"on" : L"off", c.nametagsOnBodies ? L"on" : L"off", c.matchLockOn ? L"on" : L"off",
                 OwnMatch().Custom() ? L" (Unrated)" : L" (defaults)");
             scores::PublishMatchSettings();
         }
@@ -3407,8 +3420,8 @@ namespace pdnet::gamepatches
             if (menu != kSettingsMenu) return;
             int texts = RelabelScript(script, kSettingsTexts, std::size(kSettingsTexts)), patched = PatchSettingsScript(script);
             static constexpr Relabel kToTheatre[] = { { "ONLINE SETTINGS", "THEATRE" } },
-                kToMods[] = { { "ONLINE SETTINGS", "MODS" } }, kToCustom[] = { { "ONLINE SETTINGS", "CUSTOM SETTINGS" } },
-                kToSettings[] = { { "THEATRE", "ONLINE SETTINGS" }, { "MODS", "ONLINE SETTINGS" }, { "CUSTOM SETTINGS", "ONLINE SETTINGS" } };
+                kToMods[] = { { "ONLINE SETTINGS", "MODS" } }, kToCustom[] = { { "ONLINE SETTINGS", "LOBBY SETTINGS" } },
+                kToSettings[] = { { "THEATRE", "ONLINE SETTINGS" }, { "MODS", "ONLINE SETTINGS" }, { "LOBBY SETTINGS", "ONLINE SETTINGS" } };
             RelabelScript(script, kToSettings, std::size(kToSettings));
             if (g_theatre) RelabelScript(script, kToTheatre, 1);
             else if (g_modsList) RelabelScript(script, kToMods, 1);
@@ -4879,7 +4892,7 @@ namespace pdnet::gamepatches
                 {
                     int64_t renamed[8];
                     memcpy(renamed, args, sizeof(renamed));
-                    renamed[2] = reinterpret_cast<int64_t>("Custom Settings");
+                    renamed[2] = reinterpret_cast<int64_t>("Lobby Settings");
                     return g_drawText(renamed);
                 }
             }
@@ -7184,6 +7197,22 @@ namespace pdnet::gamepatches
             if (!player || player != PlayerObject(me)) return original(target);
             static std::atomic<bool> seen{ false };
             if (!seen.exchange(true)) Log(L"gamepatch: lock onto partner: target hook running for this PC's player %d", me);
+            // Custom Settings' Lock-On Off (online matches): the lock-on button (0x800, pressed this frame) never reaches the
+            // game and the "locked on" flag stays clear; partner lock is off too. Targeting and aiming are left as they are.
+            if (!MatchSettingsInUse().lockOn && !TestBattle() && *reinterpret_cast<volatile int32_t*>(At(0x1404bc9d4)) >= 4)
+            {
+                static int told = 0;
+                if (told++ == 0) Log(L"gamepatch: Custom Settings: lock-on is off in this match");
+                g_partnerLock = false;
+                g_partnerToggle = false;
+                uint32_t& pressed = *reinterpret_cast<uint32_t*>(player + 0x14264);
+                uint32_t savedPressed = pressed;
+                pressed &= ~0x800u;
+                original(target);
+                pressed = savedPressed;
+                *reinterpret_cast<int32_t*>(target + 0x4) = 0;
+                return;
+            }
             if (GetConfig().partnerClassic)
             {
                 g_partnerLock = false;
@@ -9291,30 +9320,34 @@ namespace pdnet::gamepatches
     std::string MatchSettingsAttribute()
     {
         const Config& c = GetConfig();
-        return std::to_string(c.matchHealth) + "," + std::to_string(c.matchAura) + "," + std::to_string(c.matchRefill) + "," + std::to_string(c.matchDebris);
+        return std::to_string(c.matchHealth) + "," + std::to_string(c.matchAura) + "," + std::to_string(c.matchRefill) + "," + std::to_string(c.matchDebris) +
+               "," + (c.matchNametags ? "1" : "0") + "," + (c.matchLockOn ? "1" : "0");
     }
 
     void SetHostMatchSettings(const std::string& attribute, bool mine)
     {
         MatchSettings s;
-        int h = 20, a = 0, r = 10, d = -1;
-        if (sscanf_s(attribute.c_str(), "%d,%d,%d,%d", &h, &a, &r, &d) >= 3) // a host without the debris field: base debris
+        int h = 20, a = 0, r = 10, d = -1, n = 1, l = 1;
+        if (sscanf_s(attribute.c_str(), "%d,%d,%d,%d,%d,%d", &h, &a, &r, &d, &n, &l) >= 3) // fields a host lacks: their defaults
         {
             s = { (std::clamp)(h, 5, kMaxHealth), (std::clamp)(a, 0, 10), (std::clamp)(r, 5, 20) };
             s.debris = (std::clamp)(d, -2, 10);
+            s.nametags = n != 0;
+            s.lockOn = l != 0;
         }
         bool changed;
         {
             std::lock_guard guard(g_matchLock);
             changed = mine != g_matchMine || s.health != g_hostMatch.health || s.aura != g_hostMatch.aura || s.refill != g_hostMatch.refill ||
-                      s.debris != g_hostMatch.debris;
+                      s.debris != g_hostMatch.debris || s.nametags != g_hostMatch.nametags || s.lockOn != g_hostMatch.lockOn;
             g_hostMatch = s;
             g_matchMine = mine;
         }
         if (changed)
         {
             MatchSettings m = MatchSettingsInUse();
-            Log(L"gamepatch: Custom Settings in use: health %d, Aura %d, refill x%.1f, debris %d (%s)%s", m.health, m.aura, m.refill / 10.0, m.debris,
+            Log(L"gamepatch: Custom Settings in use: health %d, Aura %d, refill x%.1f, debris %d, nametags %s, lock-on %s (%s)%s", m.health, m.aura,
+                m.refill / 10.0, m.debris, m.nametags ? L"on" : L"off", m.lockOn ? L"on" : L"off",
                 mine ? L"this PC hosts the lobby" : L"the lobby host's", m.Custom() ? L" - Unrated" : L"");
         }
     }
@@ -9324,6 +9357,27 @@ namespace pdnet::gamepatches
         if (g_matchMine) return OwnMatch();
         std::lock_guard guard(g_matchLock);
         return g_hostMatch;
+    }
+
+    void ResetLobbySettings()
+    {
+        Config& c = EditableConfig();
+        c.matchHealth = 20;
+        c.matchAura = 0;
+        c.matchRefill = 10;
+        c.matchDebris = -1;
+        c.matchNametags = true;
+        c.matchLockOn = true;
+        c.nametagsOnBodies = true;
+        SaveSettings({ { "match_health", "20" }, { "match_aura", "0" }, { "match_refill", "10" }, { "match_debris", "-1" },
+                       { "match_nametags", "on" }, { "match_lockon", "on" }, { "nametags_on_bodies", "on" } });
+        UseOwnSettings();
+        Log(L"gamepatch: Lobby Settings: a new lobby - all back to the defaults");
+    }
+
+    bool NametagsHidden()
+    {
+        return !MatchSettingsInUse().nametags && !TestBattle() && *reinterpret_cast<volatile int32_t*>(At(0x1404bc9d4)) >= 4;
     }
 
     void MatchStarted()

@@ -148,6 +148,8 @@ namespace pdnet
                 else if (key == "splash_volume" && !value.empty()) c.splashVolume = (std::clamp)(std::stoi(value), 0, 100);
                 else if (key == "match_health" && !value.empty()) c.matchHealth = (std::clamp)(std::stoi(value), 5, 60);
                 else if (key == "match_aura" && !value.empty()) c.matchAura = (std::clamp)(std::stoi(value), 0, 10);
+                else if (key == "match_nametags") c.matchNametags = _stricmp(value.c_str(), "off") != 0;
+                else if (key == "match_lockon") c.matchLockOn = _stricmp(value.c_str(), "off") != 0;
                 else if (key == "match_debris" && !value.empty()) c.matchDebris = (std::clamp)(std::stoi(value), -2, 10);
                 else if (key == "match_refill" && !value.empty()) c.matchRefill = (std::clamp)(std::stoi(value), 5, 20);
                 else if (key == "aura_beeps") c.auraBeeps = _stricmp(value.c_str(), "off") != 0;

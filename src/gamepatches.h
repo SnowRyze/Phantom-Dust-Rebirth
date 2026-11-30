@@ -32,13 +32,19 @@ namespace pdnet::gamepatches
     {
         int health = 20, aura = 0, refill = 10;
         int debris = -1; // debris damage: -1 base (by piece size), -2 none (no hit), 0 none (knockdown), 1..10 every piece
-        bool Custom() const { return health != 20 || aura != 0 || refill != 10 || debris != -1; }
+        bool nametags = true, lockOn = true;
+        bool Custom() const { return health != 20 || aura != 0 || refill != 10 || debris != -1 || !nametags || !lockOn; }
     };
     std::string MatchSettingsAttribute(); // this PC's own, as PD_MATCH
     void SetHostMatchSettings(const std::string& attribute, bool mine);
     MatchSettings MatchSettingsInUse();
     // A battle has started (labtests' camera hook): the Aura refill multiplier goes on every player's rate.
     void MatchStarted();
+    // Custom Settings' Nametags Off, in an online match: labtests' HUD hook draws no nametags then.
+    bool NametagsHidden();
+    // A new lobby that this PC hosts: its Lobby Settings back to the defaults (nametags on, nametags on bodies on,
+    // lock-on on, health 20, Aura 0, refill x1.0, debris Base), saved.
+    void ResetLobbySettings();
 
     // The lobby's invite button (no Xbox Live invites any more) opens the Arsenal editor; leaving it returns to the
     // lobby. Returns false when not in the lobby menu (or the menu hooks aren't installed).

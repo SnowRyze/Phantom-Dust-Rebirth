@@ -441,6 +441,22 @@ namespace pdnet::labtests
             return viewer;
         }
 
+        // Custom Settings' Nametags Off: the HUD draws with the holder's nametag entries empty (as HudWithTags lends them).
+        void HudWithoutTags(int64_t hud, uint8_t* holder)
+        {
+            static uint8_t saved[kTagBytes];
+            bool lent = false;
+            __try
+            {
+                memcpy(saved, holder + kTagEntries, kTagBytes);
+                memset(holder + kTagEntries, 0, kTagBytes);
+                lent = true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {}
+            g_hudDraw(hud);
+            if (lent) memcpy(holder + kTagEntries, saved, kTagBytes);
+        }
+
         // The HUD as hudSlot sees it, with every player but skip tagged from this view.
         void HudWithTags(int64_t hud, int hudSlot, int skip)
         {
@@ -465,7 +481,7 @@ namespace pdnet::labtests
             memcpy(holder + kTagEntries, saved, kTagBytes);
             for (int s = 0; s < 4; ++s)
             {
-                if (s == skip) continue;
+                if (s == skip || gamepatches::NametagsHidden()) continue;
                 __try { DrawTag(block + 0x80, s); }
                 __except (EXCEPTION_EXECUTE_HANDLER) {}
             }
@@ -499,7 +515,12 @@ namespace pdnet::labtests
         {
             int local = LocalSlot();
             bool following = g_deadOn && !g_freeCam && g_deadTarget >= 0 && PlayerObject(g_deadTarget);
-            if (!g_viewOverridden && !following) { g_hudDraw(hud); return; }
+            if (!g_viewOverridden && !following)
+            {
+                if (gamepatches::NametagsHidden() && PlayerObject(local)) HudWithoutTags(hud, PlayerObject(local));
+                else g_hudDraw(hud);
+                return;
+            }
             if (!following)
             {
                 // The free camera: own HUD, everyone tagged. The Lab camera test (F6): the watched player untagged.
