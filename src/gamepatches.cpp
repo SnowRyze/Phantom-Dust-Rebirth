@@ -7453,9 +7453,6 @@ namespace pdnet::gamepatches
                 std::string lastPacks;      // packs.txt as last loaded
                 bool restore = false;       // a live change: put the game's own back first
                 ULONGLONG due = 0, giveUp = 0;
-                std::vector<uint8_t> afterPacks; // the skill data right after the packs went in
-                std::vector<size_t> packedAt;     // where that differs from stockData (empty: nothing to watch)
-                unsigned watchTick = 0;
                 for (;;)
                 {
                     Sleep(200);
@@ -7483,28 +7480,6 @@ namespace pdnet::gamepatches
                     }
                     wasLoaded = loaded;
                     wasApplied = applied;
-                    // The skill packs gone without either flag above changing (eat, 2026-11-29: "entering the modlist,
-                    // even if you don't do anything, while the mods are on seems to break them", and skill mods working
-                    // only for the host): the game wrote skill data over them again. Seen by the bytes the packs changed
-                    // (afterPacks against stockData): when most of them no longer hold the packs' values, the game's data
-                    // is taken as the new stock and the packs go in again.
-                    if (!due && !packedAt.empty() && ++watchTick % 3 == 0)
-                    {
-                        const uint8_t* now = At(0x1404c5240);
-                        size_t kept = 0;
-                        for (size_t i : packedAt) kept += now[i] == afterPacks[i];
-                        if (kept * 2 < packedAt.size())
-                        {
-                            Log(L"gamepatch: skill packs: the game's skill data was written over them (%zu of %zu changed bytes left; menu %d, game state %d) - loading them again",
-                                kept, packedAt.size(), CurrentMenu(MenuManager()), *reinterpret_cast<volatile int32_t*>(At(0x1404bc950)));
-                            packedAt.clear();
-                            due = GetTickCount64() + 400;
-                            giveUp = due + 30000;
-                            told = false;
-                            fresh = true;
-                            restore = false;
-                        }
-                    }
                     // Not before the title screen has been passed: loading them while the game was still starting up
                     // (0.8 s after its skill data) crashed it (2026-11-28); SkillEditor's own install, done from the
                     // menus, never did. Then 1 s later, the game settled.
@@ -7547,13 +7522,6 @@ namespace pdnet::gamepatches
                         // before its command-only build (2026-11-28): skills past 374 would be blocked.
                         auto* limit = reinterpret_cast<volatile uint32_t*>(At(0x1404c5240 + 0x14));
                         if (*limit == 374) { *limit = 500; Log(L"gamepatch: skill packs: usable skills 374 -> 500"); }
-                    }
-                    packedAt.clear();
-                    if (packs > 0 && stockData.size() == kSkillDataSize)
-                    {
-                        afterPacks.assign(block, block + kSkillDataSize);
-                        for (size_t i = 0; i < kSkillDataSize; ++i)
-                            if (afterPacks[i] != stockData[i] && (i < 0x14 || i >= 0x18)) packedAt.push_back(i); // not the usable-skills count
                     }
                     if (packs >= 0) due = 0; // loaded (or none to load)
                     else if (GetTickCount64() > giveUp)
