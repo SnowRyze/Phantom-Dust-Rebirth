@@ -2726,14 +2726,26 @@ namespace pdnet::gamepatches
         // Special Environment's pool (see "Special Environment's pool" below): after the game's shuffle, the lobby's
         // left-out environments are taken out of DAT_1404bc540 and the first one left starts.
         int PoolSkills(int32_t* skills); // (below)
+        // Environment Time: the seconds per environment are gsdata +0x33110 (read at the start and at every change), set
+        // here before each battle: the lobby's in an online Special Environment match, else the game's own back.
+        int g_envSecondsGame = -1;
         void HookedEnvShuffle()
         {
+            bool online = !TestBattle() && *reinterpret_cast<volatile int32_t*>(At(0x1404bc9d4)) >= 4 && *reinterpret_cast<volatile int32_t*>(At(0x1404bc5dc)) == 5;
+            MatchSettings m = MatchSettingsInUse();
+            uint8_t* gs = *reinterpret_cast<uint8_t**>(At(0x1404c5228));
+            if (gs)
+            {
+                int32_t& seconds = *reinterpret_cast<int32_t*>(gs + 0x33110);
+                if (g_envSecondsGame < 0) g_envSecondsGame = seconds;
+                seconds = online ? (std::clamp)(m.envSeconds, 5, 600) : g_envSecondsGame;
+            }
             reinterpret_cast<void (*)()>(At(0x14012dab0))();
-            if (TestBattle() || *reinterpret_cast<volatile int32_t*>(At(0x1404bc9d4)) < 4 || *reinterpret_cast<volatile int32_t*>(At(0x1404bc5dc)) != 5) return;
-            uint32_t off = MatchSettingsInUse().envOff;
+            if (!online) return;
+            uint32_t off = m.envOff;
             int32_t skills[32];
             int n = PoolSkills(skills);
-            if (!off || n == 0) return;
+            if ((!off && m.envCount <= 0) || n == 0) return;
             int32_t* list = reinterpret_cast<int32_t*>(At(0x1404bc540));
             int32_t kept[32] = {};
             int k = 0;
@@ -2745,10 +2757,16 @@ namespace pdnet::gamepatches
                 if (!left) kept[k++] = list[i];
             }
             if (k == 0) { Log(L"gamepatch: Lobby Settings: every environment is off - the game's pool is kept"); return; }
+            if (m.envCount > 0 && m.envCount < k) // Environment Count: the first ones of the shuffled list (the same on every PC)
+            {
+                for (int i = m.envCount; i < k; ++i) kept[i] = 0;
+                k = m.envCount;
+            }
             memcpy(list, kept, sizeof(kept));
             int32_t& current = *reinterpret_cast<int32_t*>(At(0x1404bbed8));
             if (current != -1) current = list[0];
-            Log(L"gamepatch: Lobby Settings: Special Environment pool %d of %d (off mask %x), starting with skill %d", k, n, off, list[0]);
+            Log(L"gamepatch: Lobby Settings: Special Environment pool %d of %d (off mask %x, count %d, %d s each), starting with skill %d", k, n, off,
+                m.envCount, m.envSeconds, list[0]);
         }
 
         void HookedPlayerStatus(uint8_t* record, uint8_t* object, int main, int health, int aura, int sixth)
@@ -2766,7 +2784,10 @@ namespace pdnet::gamepatches
         // ---- Lobby Custom Settings ----
         // The Settings screen shows three rows: Starting Health, Starting Aura, Aura Refill. Left / right changes them when
         // this PC hosts the lobby (saved in pdnet.ini at once and sent to the lobby); for the others they show the host's.
-        constexpr int kCustomRows = 7, kCustomRowsMax = 8; // the 8th: Environments, in a Special Environment lobby
+        // A Special Environment lobby has three more: Environments (its page), Environment Count, Environment Time.
+        constexpr int kCustomRows = 7, kCustomRowsMax = 10;
+        constexpr int kEnvListRow = 7, kEnvCountRow = 8, kEnvTimeRow = 9;
+        constexpr int kEnvSecondsSteps[] = { 10, 15, 20, 30, 45, 60, 90, 120 }; // the game's own: 30
         constexpr int kEnvRows = kCustomRowsMax; // the Environments page: as many rows as the screen it replaces
         constexpr int kDebrisSteps[] = { -1, -2, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 }; // the default first
         // At most 60: the HUD draws health as rings of 20 in three colours (FUN_140155310, ring (max - 1) / 20 picks the
@@ -2788,6 +2809,8 @@ namespace pdnet::gamepatches
             m.nametags = c.matchNametags;
             m.lockOn = c.matchLockOn;
             m.envOff = c.matchEnvOff;
+            m.envCount = c.matchEnvCount;
+            m.envSeconds = c.matchEnvSeconds;
             return m;
         }
 
@@ -2872,7 +2895,7 @@ namespace pdnet::gamepatches
                 size_t i = static_cast<size_t>(g_envPage) * kEnvRows + r;
                 if (i >= g_envPool.size()) { g_customRow[r][0] = 0; g_customHint[r][0] = 0; continue; }
                 bool on = i >= 32 || !(m.envOff >> i & 1);
-                sprintf_s(g_customRow[r], "160w%s1#230c%s0#", g_envPool[i].name, on ? "On" : "Off");
+                sprintf_s(g_customRow[r], "\a160w%s\f\a1#\a230c%s\f\a0#", g_envPool[i].name, on ? "On" : "Off");
                 sprintf_s(g_customHint[r], "In the pool Special Environment picks from (page %d of %d: LB / RB). B: back to Lobby Settings.%s",
                           g_envPage + 1, EnvPages(), who);
             }
@@ -2911,8 +2934,14 @@ namespace pdnet::gamepatches
             {
                 int on = 0;
                 for (size_t i = 0; i < g_envPool.size(); ++i) if (i >= 32 || !(m.envOff >> i & 1)) ++on;
-                sprintf_s(g_customRow[7], "160wEnvironments1#230c%d of %d0#", on, static_cast<int>(g_envPool.size()));
+                sprintf_s(g_customRow[7], "\a160wEnvironments\f\a1#\a230c%d of %d\f\a0#", on, static_cast<int>(g_envPool.size()));
                 sprintf_s(g_customHint[7], "Special Environment: which environments can come up. A: choose them.%s", who);
+                int count = m.envCount > 0 && m.envCount < on ? m.envCount : 0;
+                if (count) sprintf_s(g_customRow[kEnvCountRow], "\a160wEnvironment Count\f\a1#\a230c%d\f\a0#", count);
+                else strcpy_s(g_customRow[kEnvCountRow], "\a160wEnvironment Count\f\a1#\a230cAll\f\a0#");
+                sprintf_s(g_customHint[kEnvCountRow], "How many of the environments that are on a match uses, picked at random as it starts (default All).%s", who);
+                sprintf_s(g_customRow[kEnvTimeRow], "\a160wEnvironment Time\f\a1#\a230c%d s\f\a0#", m.envSeconds);
+                sprintf_s(g_customHint[kEnvTimeRow], "How long each environment lasts before the next (default 30 seconds).%s", who);
             }
         }
 
@@ -2953,7 +2982,7 @@ namespace pdnet::gamepatches
         void ChangeCustom(int row, int direction)
         {
             if (g_envPage >= 0) { ToggleEnv(row); return; }
-            if (row >= kCustomRows) return; // Environments: A opens it
+            if (row == kEnvListRow) return; // Environments: A opens it
             if (!g_matchMine) { Log(L"gamepatch: Custom Settings: only the lobby host changes them"); return; }
             Config& c = EditableConfig();
             if (row == 0) c.matchHealth = StepIn(kHealthSteps, std::size(kHealthSteps), c.matchHealth, direction);
@@ -2969,12 +2998,22 @@ namespace pdnet::gamepatches
             else if (row == 4) c.matchNametags = !c.matchNametags; // On / Off: either direction switches it
             else if (row == 5) { c.nametagsOnBodies = !c.nametagsOnBodies; UseOwnSettings(); }
             else if (row == 6) c.matchLockOn = !c.matchLockOn;
+            else if (row == kEnvCountRow && g_customEnv)
+            {
+                // 1 .. the pool's size, then All (0) at the top.
+                int n = static_cast<int>(g_envPool.size());
+                int at = c.matchEnvCount > 0 && c.matchEnvCount < n ? c.matchEnvCount : n;
+                at = (std::clamp)(at + direction, 1, n);
+                c.matchEnvCount = at >= n ? 0 : at;
+            }
+            else if (row == kEnvTimeRow && g_customEnv) c.matchEnvSeconds = StepIn(kEnvSecondsSteps, std::size(kEnvSecondsSteps), c.matchEnvSeconds, direction);
             else return;
             auto onOff = [](bool on) { return std::string(on ? "on" : "off"); };
             SaveSettings({ { "match_health", std::to_string(c.matchHealth) }, { "match_aura", std::to_string(c.matchAura) },
                            { "match_refill", std::to_string(c.matchRefill) }, { "match_debris", std::to_string(c.matchDebris) },
                            { "match_nametags", onOff(c.matchNametags) }, { "match_lockon", onOff(c.matchLockOn) },
-                           { "nametags_on_bodies", onOff(c.nametagsOnBodies) } });
+                           { "nametags_on_bodies", onOff(c.nametagsOnBodies) }, { "match_env_count", std::to_string(c.matchEnvCount) },
+                           { "match_env_time", std::to_string(c.matchEnvSeconds) } });
             RefreshCustomRows();
             Log(L"gamepatch: Custom Settings: health %d, Aura %d, refill x%.1f, debris %d, nametags %s, bodies %s, lock-on %s%s", c.matchHealth,
                 c.matchAura, c.matchRefill / 10.0, c.matchDebris, c.matchNametags ? L"on" : L"off", c.nametagsOnBodies ? L"on" : L"off", c.matchLockOn ? L"on" : L"off",
@@ -9535,7 +9574,8 @@ namespace pdnet::gamepatches
     {
         const Config& c = GetConfig();
         return std::to_string(c.matchHealth) + "," + std::to_string(c.matchAura) + "," + std::to_string(c.matchRefill) + "," + std::to_string(c.matchDebris) +
-               "," + (c.matchNametags ? "1" : "0") + "," + (c.matchLockOn ? "1" : "0") + "," + [&] { char h[16]; sprintf_s(h, "%x", c.matchEnvOff); return std::string(h); }();
+               "," + (c.matchNametags ? "1" : "0") + "," + (c.matchLockOn ? "1" : "0") + "," + [&] { char h[16]; sprintf_s(h, "%x", c.matchEnvOff); return std::string(h); }() +
+               "," + std::to_string(c.matchEnvCount) + "," + std::to_string(c.matchEnvSeconds);
     }
 
     void SetHostMatchSettings(const std::string& attribute, bool mine)
@@ -9543,20 +9583,23 @@ namespace pdnet::gamepatches
         MatchSettings s;
         int h = 20, a = 0, r = 10, d = -1, n = 1, l = 1;
         unsigned int e = 0;
-        if (sscanf_s(attribute.c_str(), "%d,%d,%d,%d,%d,%d,%x", &h, &a, &r, &d, &n, &l, &e) >= 3) // fields a host lacks: their defaults
+        int ec = 0, es = 30;
+        if (sscanf_s(attribute.c_str(), "%d,%d,%d,%d,%d,%d,%x,%d,%d", &h, &a, &r, &d, &n, &l, &e, &ec, &es) >= 3) // fields a host lacks: their defaults
         {
             s = { (std::clamp)(h, 5, kMaxHealth), (std::clamp)(a, 0, 10), (std::clamp)(r, 5, 20) };
             s.debris = (std::clamp)(d, -2, 10);
             s.nametags = n != 0;
             s.lockOn = l != 0;
             s.envOff = e;
+            s.envCount = (std::max)(ec, 0);
+            s.envSeconds = (std::clamp)(es, 5, 600);
         }
         bool changed;
         {
             std::lock_guard guard(g_matchLock);
             changed = mine != g_matchMine || s.health != g_hostMatch.health || s.aura != g_hostMatch.aura || s.refill != g_hostMatch.refill ||
                       s.debris != g_hostMatch.debris || s.nametags != g_hostMatch.nametags || s.lockOn != g_hostMatch.lockOn ||
-                      s.envOff != g_hostMatch.envOff;
+                      s.envOff != g_hostMatch.envOff || s.envCount != g_hostMatch.envCount || s.envSeconds != g_hostMatch.envSeconds;
             g_hostMatch = s;
             g_matchMine = mine;
         }
@@ -9587,8 +9630,11 @@ namespace pdnet::gamepatches
         c.matchLockOn = true;
         c.nametagsOnBodies = true;
         c.matchEnvOff = 0;
+        c.matchEnvCount = 0;
+        c.matchEnvSeconds = 30;
         SaveSettings({ { "match_health", "20" }, { "match_aura", "0" }, { "match_refill", "10" }, { "match_debris", "-1" },
-                       { "match_nametags", "on" }, { "match_lockon", "on" }, { "nametags_on_bodies", "on" }, { "match_env_off", "0" } });
+                       { "match_nametags", "on" }, { "match_lockon", "on" }, { "nametags_on_bodies", "on" }, { "match_env_off", "0" },
+                       { "match_env_count", "0" }, { "match_env_time", "30" } });
         UseOwnSettings();
         Log(L"gamepatch: Lobby Settings: a new lobby - all back to the defaults");
     }

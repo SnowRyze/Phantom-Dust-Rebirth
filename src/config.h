@@ -63,6 +63,8 @@ namespace pdnet
         int matchAura = 0;                  // match_aura=0..10: starting Aura
         bool matchNametags = true;          // match_nametags=on|off: players' nametags shown in the match
         bool matchLockOn = true;            // match_lockon=on|off: players can lock onto a target
+        int matchEnvCount = 0;              // match_env_count=: Special Environment: how many a match uses (0 all)
+        int matchEnvSeconds = 30;           // match_env_time=: Special Environment: seconds per environment
         uint32_t matchEnvOff = 0;           // match_env_off=hex: Special Environment pool entries left out (bit N = entry N)
         int matchDebris = -1;               // match_debris=: debris damage: -1 base, -2 none (no hit), 0 none (knockdown), 1..10 every piece
         int matchRefill = 10;               // match_refill=5..20: Aura refill multiplier x10 (10 = x1, on top of the case's rate)

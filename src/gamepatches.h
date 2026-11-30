@@ -36,6 +36,7 @@ namespace pdnet::gamepatches
         // Special Environment lobbies: the environments left out of the game's pool (bit N = entry N of gsdata's list at
         // +0x33114, as the Lobby Settings' Environments page shows them). Not part of Custom(): that rule is never rated.
         uint32_t envOff = 0;
+        int envCount = 0, envSeconds = 30; // how many of them a match uses (0 all), seconds each (the game's own 30)
         bool Custom() const { return health != 20 || aura != 0 || refill != 10 || debris != -1 || !nametags || !lockOn; }
     };
     std::string MatchSettingsAttribute(); // this PC's own, as PD_MATCH
