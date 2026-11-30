@@ -1263,6 +1263,8 @@ namespace pdnet::labtests
         void ViewFrom(CameraFn original, int follow);
 
         // A match that isn't a Test Arsenal battle: only the dead camera.
+        bool g_refillApplied = false; // this match's Aura refill multiplier is on (HookedCamera)
+
         void DeadCameraFrame(CameraFn original)
         {
             if (!LocalDown()) UpdateCameraOffset(); // the player's own camera, while it still runs
@@ -1278,6 +1280,15 @@ namespace pdnet::labtests
                 // A real match: a Test Arsenal or Theatre battle before it is over (it was only noticed when the next
                 // Test Arsenal battle started, so a film stayed "shown" into this match).
                 if (g_wasInBattle) { g_wasInBattle = false; EndOfBattle(); }
+                // Lobby Custom Settings: the Aura refill multiplier, once per match as its battle starts (state 6). The
+                // Test Arsenal path below has its own "battle started"; a real match never reached it, so the
+                // multiplier was never applied online (Experimental 217).
+                if (Var<int32_t>(0x1404bc950) != 6) g_refillApplied = false; // loading, countdown, results: ready for the next battle
+                else if (!g_refillApplied)
+                {
+                    g_refillApplied = true;
+                    gamepatches::MatchStarted();
+                }
                 DeadCameraFrame(original);
                 return;
             }
@@ -1286,6 +1297,7 @@ namespace pdnet::labtests
             {
                 g_viewOverridden = false;
                 if (g_deadOn) { g_deadOn = false; g_deadTarget = -1; Log(L"deadcam: off (match over)"); }
+                g_refillApplied = false; // the next match gets its multiplier again
                 if (g_wasInBattle) { g_wasInBattle = false; EndOfBattle(); }
                 original();
                 return;
