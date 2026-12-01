@@ -397,7 +397,10 @@ namespace modsync
                 bool root = slash == std::string::npos;
                 if (ext == ".sp4" || ext == ".sp3") { kinds.insert("skills"); continue; } // SkillEditor skill packs (SkillPacks)
                 if (p.rfind("plugins/", 0) == 0) { if (ext == ".dll" || ext == ".exe") { plugins = true; kinds.insert("plugins"); } continue; }
-                if (name == "pdmod.json" || (root && (ext == ".ini" || ext == ".txt" || ext == ".md" || ext == ".png" || ext == ".jpg"))) continue;
+                // Files at the archive's top aren't game files (PDPL maps game paths): docs, pictures, mod-info.ini, and
+                // SkillEditor's .json project next to its .sp4 (Ashes2Dust v2.1.6 / v2.1.7, 2026-12-01: it counted as
+                // "other", which loads only at game start, so joining a lobby with it asked for a restart)
+                if (name == "pdmod.json" || (root && (ext == ".ini" || ext == ".txt" || ext == ".md" || ext == ".png" || ext == ".jpg" || ext == ".json"))) continue;
                 if (ext == ".cso") kinds.insert("shaders");
                 else if (name.find("gsdata_") != std::string::npos) kinds.insert("skills");
                 else if (p.find("/map/") != std::string::npos || (name.size() > 4 && name[0] == 's' && name[1] == 't' && isdigit(static_cast<unsigned char>(name[2])) && isdigit(static_cast<unsigned char>(name[3]))))
@@ -422,7 +425,7 @@ namespace modsync
         bool LoadCache(const std::wstring& file, Mod& m)
         {
             std::string text = ReadText(file);
-            if (text.rfind("modinfo 3\n", 0) != 0) return false; // 2: category (mod-info.ini) kept too; 3: tags
+            if (text.rfind("modinfo 4\n", 0) != 0) return false; // 2: category (mod-info.ini) kept too; 3: tags; 4: touches again (top .json)
             std::string idHint;
             for (const auto& line : Split(text, '\n'))
             {
@@ -448,7 +451,7 @@ namespace modsync
 
         void SaveCache(const std::wstring& file, const Mod& m)
         {
-            std::string t = "modinfo 3\n";
+            std::string t = "modinfo 4\n";
             t += "id=" + Field(m.id) + "\nname=" + Field(m.name) + "\nversion=" + Field(m.version) + "\nauthor=" + Field(m.author) +
                  "\ndescription=" + Field(m.description) + "\nonline=" + m.online + "\nafter=" + Join(m.after, ',') + "\nbefore=" + Join(m.before, ',') + "\nsha=" + m.sha + "\ncategory=" + Field(m.category) + "\ntags=" + Field(m.tags) + "\n";
             for (const auto& f : m.files) t += "f " + f + "\n";
@@ -1299,6 +1302,12 @@ namespace modsync
             {
                 const LobbyMod* l = lobbyEntry(m.id);
                 bool fromLobby = l && !m.sha.empty() && m.sha.rfind(l->sha, 0) == 0;
+                if (l && !fromLobby && !l->tag.empty() && m.tag == l->tag) // the same release tag, another file (re-uploaded)
+                {
+                    fromLobby = true;
+                    log(L"mods: the lobby's %S %S is another file than this PC's (%S / %S) - the same release, so this PC's is used",
+                        m.id.c_str(), l->tag.c_str(), l->sha.c_str(), m.sha.substr(0, 12).c_str());
+                }
                 m.enabled = fromLobby || (m.enabled && m.online == "local");
             }
         }

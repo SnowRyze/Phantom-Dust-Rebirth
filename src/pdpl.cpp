@@ -17,6 +17,7 @@ namespace pdnet::pdpl
         HANDLE g_outRead = nullptr, g_outWrite = nullptr; // PDPL's standard output and error when there's no console
         HANDLE g_console = nullptr;                       // pdnet's hidden console: PDPL's standard output and error
         std::atomic<bool> g_prepared{ false };
+        std::atomic<int> g_notLoaded{ 0 }; // Report: 1 PDPL not in the game, 2 left out by safe mode
         std::atomic<uint32_t> g_lines{ 0 }, g_opens{ 0 };
 
         // PDPL colours its messages with ANSI escapes ("\033[32m"): left out of the log. (A console without escape
@@ -235,6 +236,16 @@ namespace pdnet::pdpl
         }
 
         const char* LastError() { const char* t = Pdpl().errorText(Pdpl().lastError()); return t ? t : "?"; }
+    }
+
+    std::string NotLiveWhy()
+    {
+        switch (g_notLoaded.load())
+        {
+        case 2: return "the game was closed before the title screen last time,\nso it started without mods (safe mode).\nRestart the game and join again.";
+        case 1: return "the mod loader isn't running (mods=off in the settings,\nor see pdlaunch.log).\nRestart the game and join again.";
+        default: return "this mod loader can't change mods while the game runs.\nUpdate pd_loader_core.dll, restart the game and join again.";
+        }
     }
 
     bool LiveReady()
@@ -456,6 +467,8 @@ namespace pdnet::pdpl
             HMODULE module = GetModuleHandleW(L"pd_loader_core.dll");
             if (!module)
             {
+                // Safe mode leaves mods-boot.txt (from the start before) in place until the title screen
+                g_notLoaded = GetFileAttributesW((LocalStatePath() + L"\\pdnet\\mods-boot.txt").c_str()) != INVALID_FILE_ATTRIBUTES ? 2 : 1;
                 Log(L"pdpl: not in the game (mods=off, safe mode, or pdlaunch couldn't load it: see pdlaunch.log)");
                 return;
             }

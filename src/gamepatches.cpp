@@ -40,7 +40,6 @@ namespace pdnet::gamepatches
         std::atomic<bool> g_matchMine{ true }; // this PC hosts (or there's no host value): its own values are used
         std::atomic<bool> g_modsSwapped{ false }; // mods changed while the game runs: ReloadMapSlots (below) is due
         void ReloadMapSlots();
-        void ModsLoadingTick(); // (below)
         std::atomic<uint8_t> g_bodyTags{ 0 }; // nametags on dead bodies wanted (the lobby host's setting)
         // What the game's nametag code reads (routines below), kept current by NametagColours: dead bodies keep their
         // tag only in Tag Team, and each other player's tag colour by match slot (ally / enemy, both ARGB twice).
@@ -936,18 +935,9 @@ namespace pdnet::gamepatches
         // editor opened from the lobby (OpenLobbyArsenalEditor) sets 0 too, and back in the lobby it is 1 again.
         void SetLobbyAvailable(bool available)
         {
-            available = available && !mods::LobbyLoading(); // the lobby's mods are loading: the red hand stays on
             *reinterpret_cast<volatile int32_t*>(At(0x1405277c4)) = available ? 1 : 0;
             *reinterpret_cast<volatile int32_t*>(At(0x140594e90)) = 1;
             *reinterpret_cast<volatile int32_t*>(At(0x140594e94)) = 1;
-        }
-        // Session command 62 (the lobby's script says available as its main window shows): not while its mods load.
-        int64_t (*g_lobbyStatus)(int32_t* args) = nullptr;
-        int64_t HookedLobbyStatus(int32_t* args)
-        {
-            if (!args || !args[0] || !mods::LobbyLoading()) return g_lobbyStatus(args);
-            int32_t held[8] = { 0 };
-            return g_lobbyStatus(held);
         }
 
         // Back in the lobby from its Arsenal Lab: available again, but only once the skill preview's town session (see
@@ -2953,7 +2943,6 @@ namespace pdnet::gamepatches
         // Every 50 ms (MenuTextPatches): leaving the Settings screen with unsaved changes drops them.
         void SettingsTick()
         {
-            ModsLoadingTick();
             if (!InSettings()) g_confirmingSave = false;
             if (!InSettings() && g_modsDirty && GetTickCount64() - g_settingsOpenedAt > 1000) LeaveModList(); // the Mods list left some other way than back
             if (!InSettings() && GetTickCount64() - g_settingsOpenedAt > 1000 && (g_settingsDirty || g_typingName))
@@ -3065,15 +3054,14 @@ namespace pdnet::gamepatches
         int64_t CharacterSelectButtons(int64_t buttons); // (below)
         void DrawCharselPopup(int64_t* args);
 
-        // "Loading mods..." in the lobby while its mods load: drawn after SESSION INFO (window 3), the last window the lobby
-        // draws each frame, and up until they're loaded. Meanwhile the lobby's main window only takes B (leave); with its
-        // prompt open the pop-up makes room. The red hand is on throughout (HookedLobbyStatus).
-        constexpr int kLobbyMainWindow = 1, kLobbyInfoWindow = 3, kModsPopupWindow = 14;
-        bool ModsPopupUp()
-        {
-            int64_t manager = MenuManager();
-            return manager && mods::LobbyLoading() && CurrentMenu(manager) == kLobbyMenu && *reinterpret_cast<int16_t*>(manager + 0x10402) == kLobbyMainWindow;
-        }
+        // "Syncing mods (k/n): <name>" while a lobby's mods are synced before joining it (mods::SyncForLobby, the user,
+        // 2026-12-01): whatever menu is on screen then (the Lobby Browser, or the game's joining screen), the pop-up is
+        // drawn after every window it draws, so it ends up on top. Meanwhile nothing reaches the menus; B stops the sync
+        // after the mod being loaded.
+        // Its own, bigger window (the user, 2026-12-01: "make sure the popup is way bigger"): 520 x 190, centred, up to
+        // 4 lines of text plus "B: stop" at the bottom, every line centred in the window's width.
+        constexpr int kModsPopupWindow = 14, kModsPopupX = 60, kModsPopupY = 140, kModsPopupW = 520, kModsPopupH = 190;
+        bool ModsPopupUp() { return mods::Syncing() && MenuManager(); }
 
         void DrawModsPopup()
         {
@@ -3082,44 +3070,41 @@ namespace pdnet::gamepatches
             int16_t* current = reinterpret_cast<int16_t*>(manager + 0x10402);
             int16_t was = *current;
             auto cmd = [](uint64_t fn, int64_t a0, int64_t a1) { int64_t args[8] = { a0, a1 }; reinterpret_cast<MenuCommandFn>(At(fn))(args); };
-            if (GetTickCount64() - last > 500) // the window is the lobby's own again whenever it opens
+            if (GetTickCount64() - last > 500) // (a menu may use the window itself: made again when it was away)
             {
                 cmd(0x140207cd0, kModsPopupWindow, 2);
-                cmd(0x140207d20, kPopupW, kPopupH);
-                cmd(0x140207d50, kPopupX, kPopupY);
-                cmd(0x140207d80, reinterpret_cast<int64_t>("MODS"), 0);
+                cmd(0x140207d20, kModsPopupW, kModsPopupH);
+                cmd(0x140207d50, kModsPopupX, kModsPopupY);
+                cmd(0x140207d80, reinterpret_cast<int64_t>("SYNCING MODS"), 0);
                 for (int i = 0; i < 3; ++i) cmd(0x140207e20, reinterpret_cast<int64_t>(""), 0);
                 *current = was;
-                Log(L"gamepatch: lobby: Loading mods pop-up shown (red hand on)");
+                static int told = 0;
+                if (told++ < 3) Log(L"gamepatch: mods sync pop-up shown (menu %d)", CurrentMenu(manager));
             }
             last = GetTickCount64();
             int64_t popup[8] = { kModsPopupWindow };
             g_drawWindow(popup);
             *reinterpret_cast<int64_t*>(manager + 0x10408) = reinterpret_cast<int64_t>(WindowAt(manager, kModsPopupWindow));
             auto text = [](int x, int y, const char* s) { int64_t a[8] = { x, y, reinterpret_cast<int64_t>(s) }; reinterpret_cast<MenuCommandFn>(At(0x140207870))(a); };
-            static char lines[2][128];
-            std::string detail = mods::LobbyLoadingText();
-            size_t cut = detail.find('\n');
-            text(kPopupX, kPopupY + 12, "\a340cLoading mods...");
-            sprintf_s(lines[0], "\a340c%s", detail.substr(0, (std::min<size_t>)(cut, 100)).c_str());
-            sprintf_s(lines[1], "\a340c%s", cut != std::string::npos ? detail.substr(cut + 1, 100).c_str() : detail.empty() ? "B: leave" : "");
-            text(kPopupX, kPopupY + 36, lines[0]);
-            text(kPopupX, kPopupY + 58, lines[1]);
+            static char lines[4][160];
+            static char stop[32];
+            std::string all = mods::SyncText();
+            std::string parts[4];
+            for (int k = 0, from = 0; k < 4 && from < static_cast<int>(all.size()); ++k)
+            {
+                size_t cut = all.find('\n', from);
+                parts[k] = all.substr(from, cut == std::string::npos ? std::string::npos : cut - from);
+                from = cut == std::string::npos ? static_cast<int>(all.size()) : static_cast<int>(cut + 1);
+            }
+            const int width = kModsPopupW - 40, left = kModsPopupX + 20;
+            for (int k = 0; k < 4; ++k)
+            {
+                sprintf_s(lines[k], "\a%dc%s", width, parts[k].substr(0, 120).c_str());
+                if (!parts[k].empty()) text(left, kModsPopupY + 30 + 28 * k, lines[k]);
+            }
+            sprintf_s(stop, "\a%dcB: stop", width);
+            text(left, kModsPopupY + kModsPopupH - 40, stop);
             *reinterpret_cast<int64_t*>(manager + 0x10408) = 0;
-        }
-
-        // Every 50 ms: the red hand as loading begins and ends (in between, HookedLobbyStatus keeps it).
-        void ModsLoadingTick()
-        {
-            static bool was = false;
-            bool now = mods::LobbyLoading();
-            if (now == was) return;
-            was = now;
-            int64_t manager = MenuManager();
-            if (!manager || CurrentMenu(manager) != kLobbyMenu) return; // the lobby says it itself as it opens
-            if (now) SetLobbyAvailable(false);
-            else if (*reinterpret_cast<int16_t*>(manager + 0x10402) == kLobbyMainWindow) SetLobbyAvailable(true);
-            Log(L"gamepatch: lobby: red hand %s (mods %s)", now ? L"on" : L"off", now ? L"loading" : L"loaded");
         }
 
         // The Mods list (the user, 2026-11-27, with a picture of it): two columns, the list (MODS) 70 % wide on the left and
@@ -3146,7 +3131,7 @@ namespace pdnet::gamepatches
                 }
             }
             int64_t result = g_drawWindow(args);
-            if (args && args[0] == kLobbyInfoWindow && ModsPopupUp()) { DrawModsPopup(); return result; }
+            if (args && args[0] != kModsPopupWindow && ModsPopupUp()) { DrawModsPopup(); return result; }
             if (CurrentMenu(MenuManager()) == kCharacterMenu) { DrawCharselPopup(args); return result; }
             int64_t manager = MenuManager();
             if (!args || !g_confirmingSave || !InSettings() || !manager) return result;
@@ -3216,7 +3201,11 @@ namespace pdnet::gamepatches
         {
             int64_t buttons = g_buttons(args);
             if (g_modsSwapped) ReloadMapSlots(); // a live mod change: the game's thread, in a menu
-            if (ModsPopupUp()) return buttons & 0x2020; // B only
+            if (ModsPopupUp())                          // syncing a lobby's mods: nothing reaches the menu; B stops it
+            {
+                if (buttons & 0x2020) mods::CancelSync();
+                return 0;
+            }
             if ((!args || args[0] == 0) && CurrentMenu(MenuManager()) == kCharacterMenu) return CharacterSelectButtons(buttons);
             if (InSettings() && g_customMatch) return buttons & ~0x1010ll; // A: nothing (changes are kept as made)
             if (InSettings() && g_theatre && (!args || args[0] == 0))
@@ -4707,7 +4696,7 @@ namespace pdnet::gamepatches
                 modTag = row >= 0 ? mods::SearchResultTag(static_cast<size_t>(row)) : std::string();
             }
             // Mods: "(Unrated, 2 mods)"; ", restart to join" when they aren't this start's (joining sets them up for the next).
-            const char* restart = !inLobby && mods::Differs(modTag) ? (mods::LiveAvailable() ? ", loaded on joining" : ", restart to join") : "";
+            const char* restart = !inLobby && mods::Differs(modTag) ? (mods::LiveAvailable() ? ", synced on joining" : ", restart to join") : "";
             if (!modTag.empty())
             {
                 size_t n = mods::Count(modTag);
@@ -5710,12 +5699,12 @@ namespace pdnet::gamepatches
         WindowInputFn g_windowInput = nullptr;
         int64_t HookedWindowInput(void* window)
         {
-            bool loading = window && ModsPopupUp() && window == WindowAt(MenuManager(), kLobbyMainWindow); // the Loading mods pop-up: B only
+            bool loading = window && ModsPopupUp(); // the Syncing mods pop-up: no window takes input
             if (!loading && (!g_charselAdvanced || !window || CurrentMenu(MenuManager()) != kCharacterMenu)) return g_windowInput(window);
             uint32_t* pads = reinterpret_cast<uint32_t*>(At(0x14059b800));
             uint32_t saved[4][3];
             for (int p = 0; p < 4; ++p)
-                for (int w = 0; w < 3; ++w) saved[p][w] = pads[p * 13 + w], pads[p * 13 + w] &= loading ? 0x2020u : 0u;
+                for (int w = 0; w < 3; ++w) saved[p][w] = pads[p * 13 + w], pads[p * 13 + w] = 0u;
             int64_t result = g_windowInput(window);
             for (int p = 0; p < 4; ++p)
                 for (int w = 0; w < 3; ++w) pads[p * 13 + w] = saved[p][w];
@@ -9047,8 +9036,6 @@ namespace pdnet::gamepatches
             WrapCommand<MenuCommandFn>(0x1403eefe0 + 37 * 8, 0x140207d50, &HookedPlaceWindow, g_placeWindow, L"settings window position");
             WrapCommand<MenuCommandFn>(0x1403eefe0 + 88 * 8, 0x140207650, &HookedButtonBar, g_buttonBar, L"settings save button");
             WrapCommand<MenuCommandFn>(0x1403eefe0 + 42 * 8, 0x140207f00, &HookedDrawWindow, g_drawWindow, L"settings save pop-up");
-            bool hand = WrapCommand<SessionCommandFn>(0x1403f1150 + 62 * 8, 0x140213e00, &HookedLobbyStatus, g_lobbyStatus, L"lobby status (mods loading)");
-            Log(L"gamepatch: lobby: the red hand while mods load %s", hand ? L"ready" : L"NOT ready");
             WrapCommand<NativeFn>(0x1403fb108, 0x1402168a0, &HookedButtons, g_buttons, L"settings save confirmation");
             InstallBackButton(); // also takes session command 154, which the Settings rows use
             if (g_optionChanged) Log(L"gamepatch: in-game Settings ready (multiplayer menu > Online Settings)");
@@ -9192,7 +9179,7 @@ namespace pdnet::gamepatches
         int64_t manager = MenuManager();
         int menu = manager ? CurrentMenu(manager) : -1;
         if (!manager || InMatch() || g_testBattle || g_testPicking != kPickingNone) return false;
-        if (mods::LobbyLoading()) return menu != 1; // in (or joining) a lobby whose mods load: its match can't start
+        if (mods::Syncing()) return menu != 1; // syncing a lobby's mods before joining it (whatever the joining screen is)
         {
             std::lock_guard guard(g_shareLock);
             if (!g_variantLobby.empty()) return false; // in a game lobby, whatever menu is on screen
