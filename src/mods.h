@@ -37,14 +37,20 @@ namespace pdnet::mods
     bool LiveAvailable();
     Live ApplyLive(const char* reason, DWORD timeoutMs, std::string& why);
 
-    // A lobby with other mods (the user, 2026-11-23: anyone can join one). The player joins at once, and its mods load
-    // while they're in the lobby: JoinLobby (before the join) starts it, and until it's done LobbyLoading is true, which
-    // keeps the player's red hand on (the host can't start) and the "Loading mods..." pop-up up (gamepatches). A download
-    // that fails is tried again as long as they stay. False: PDPL here can't load mods while the game runs, so the lobby
-    // can't be joined with other mods. LobbyLeft: the join failed or the lobby was left; this PC's own mods come back.
-    bool JoinLobby(const std::string& lobbyId, const std::string& lobbyTag);
-    bool LobbyLoading();
-    std::string LobbyLoadingText(); // the pop-up's second line
+    // Joining a lobby with other mods (the user, 2026-12-01: "BEFORE joining it checks the modlist ... syncs all mods ...
+    // then it joins the lobby normally ... no checks inside the lobby"). SyncForLobby runs before the join, on the
+    // join's own thread (XSAPI's session write): the lobby's PD_MODS is matched mod by mod, live (ApplyLive), a second
+    // apart, while the "Syncing mods (k/n): <name>" pop-up shows (gamepatches); first the mods the lobby doesn't use are
+    // turned off, then each of its mods that isn't here at its exact archive (sha256) and release is loaded. Only when
+    // every one matches exactly is true returned and the lobby joined. Otherwise false, the pop-up says why for a few
+    // seconds and this PC's own mods come back (a mod that loads only at game start: the lobby's mods are set up for
+    // the next start, lobby-mods.txt). B on the pop-up stops it after the mod being loaded.
+    bool SyncForLobby(const std::string& lobbyId, const std::string& lobbyTag);
+    bool Syncing();
+    void CancelSync();
+    std::string SyncText(); // the pop-up's lines, '\n' between them
+
+    // The lobby was left (or the join failed after a sync): this PC's own mods come back once it's out.
     void LobbyLeft();
 
     // The mods in use are a lobby's (pdlaunch read lobby-mods.txt).

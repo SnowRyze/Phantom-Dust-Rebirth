@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <condition_variable>
 #include <fstream>
+#include <map>
 
 namespace pdnet::mods
 {
@@ -166,16 +167,31 @@ namespace pdnet::mods
 
     size_t Count(const std::string& lobbyTag) { return lobbyTag.empty() ? 0 : Fields(lobbyTag, ',').size(); }
 
+    // Two entries ("id:sha12[:tag]") are the same mod version: the same id and either the same file (sha) or the same
+    // release tag (the user, 2026-12-01: a lobby's Ashes2Dust v2.1.7 had another sha than this PC's v2.1.7 - the release's
+    // zip was uploaded again under the same tag - and joining was refused though both have v2.1.7).
+    bool SameEntry(const std::string& a, const std::string& b)
+    {
+        if (a == b) return true;
+        auto x = Fields(a, ':'), y = Fields(b, ':');
+        if (x[0] != y[0]) return false;
+        if (x.size() > 1 && y.size() > 1 && x[1] == y[1]) return true;
+        return x.size() > 2 && y.size() > 2 && !x[2].empty() && x[2] == y[2];
+    }
+
     bool Differs(const std::string& lobbyTag)
     {
-        auto sorted = [](const std::string& tag)
+        std::vector<std::string> theirs, mine;
+        if (!lobbyTag.empty()) theirs = Fields(lobbyTag, ',');
+        if (std::string own = LobbyTag(); !own.empty()) mine = Fields(own, ',');
+        if (theirs.size() != mine.size()) return true;
+        for (const auto& t : theirs)
         {
-            std::vector<std::string> v;
-            if (!tag.empty()) v = Fields(tag, ',');
-            std::sort(v.begin(), v.end());
-            return v;
-        };
-        return sorted(lobbyTag) != sorted(LobbyTag());
+            bool found = false;
+            for (const auto& m : mine) found = found || SameEntry(t, m);
+            if (!found) return true;
+        }
+        return false;
     }
 
     bool LobbyStart()
@@ -217,91 +233,172 @@ namespace pdnet::mods
 
     namespace
     {
-        std::mutex g_joinLock;
-        std::string g_joinText;                    // guarded by g_joinLock
-        std::atomic<uint32_t> g_joinNumber{ 0 };   // the lobby being loaded for: a newer one (or leaving) ends an older
-        std::atomic<bool> g_joinLoading{ false };
+        std::atomic<uint32_t> g_joinNumber{ 0 };   // the lobby joined: a newer one (or leaving again) ends an older's restore
+    }
 
-        void JoinText(const std::string& text)
+    namespace
+    {
+        std::mutex g_syncLock;
+        std::string g_syncText;                     // guarded by g_syncLock
+        std::atomic<bool> g_syncing{ false }, g_syncCancel{ false };
+
+        void SyncSay(const std::string& text)
         {
-            std::lock_guard guard(g_joinLock);
-            g_joinText = text;
+            {
+                std::lock_guard guard(g_syncLock);
+                g_syncText = text;
+            }
+            Log(L"mods: sync: %S", text.c_str());
         }
 
-        // What of a lobby's mods isn't in use here.
-        std::string Missing(const std::string& lobbyTag)
+        // mods-state.txt's names: id -> name (catalog mods not here yet are shown by id until they are)
+        std::map<std::string, std::string> Names()
         {
-            std::vector<std::string> mine;
-            if (std::string own = LobbyTag(); !own.empty()) mine = Fields(own, ',');
+            std::map<std::string, std::string> out;
+            std::ifstream in(LocalStatePath() + L"\\pdnet\\mods-state.txt", std::ios::binary);
+            std::string line;
+            while (std::getline(in, line))
+            {
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                auto f = Fields(line, '\t');
+                if (f[0] == "mod" && f.size() > 4 && !f[4].empty()) out[f[1]] = f[4];
+            }
+            return out;
+        }
+
+        std::string Joined(const std::vector<std::string>& v)
+        {
             std::string out;
-            if (!lobbyTag.empty())
-                for (const auto& entry : Fields(lobbyTag, ','))
-                    if (std::find(mine.begin(), mine.end(), entry) == mine.end()) out += (out.empty() ? "" : ", ") + Fields(entry, ':')[0];
+            for (const auto& e : v) out += (out.empty() ? "" : ",") + e;
             return out;
         }
     }
 
-    bool JoinLobby(const std::string& lobbyId, const std::string& lobbyTag)
+    bool SyncForLobby(const std::string& lobbyId, const std::string& lobbyTag)
     {
-        if (!LiveAvailable()) return false;
-        uint32_t number = ++g_joinNumber;
-        JoinText("");
-        g_joinLoading = true;
-        Log(L"mods: lobby %S has other mods (%S; here %S) - joining, they load in the lobby", lobbyId.c_str(), lobbyTag.empty() ? "none" : lobbyTag.c_str(),
-            LobbyTag().empty() ? "none" : LobbyTag().c_str());
-        std::thread([number, lobbyId, lobbyTag]
+        ++g_joinNumber;                           // no "own mods back" from an earlier lobby meanwhile
+        g_syncCancel = false;
+        g_syncing = true;
+        std::vector<std::string> wanted, mine;
+        if (!lobbyTag.empty()) wanted = Fields(lobbyTag, ',');
+        if (std::string own = LobbyTag(); !own.empty()) mine = Fields(own, ',');
+        auto names = Names();
+        auto nameOf = [&](const std::string& entry)
         {
-            auto wanted = [number] { return g_joinNumber == number; };
-            for (int attempt = 1; wanted(); ++attempt)
+            auto p = Fields(entry, ':');
+            auto it = names.find(p[0]);
+            std::string n = it != names.end() ? it->second : p[0];
+            return p.size() > 2 && !p[2].empty() ? n + " " + p[2] : n;
+        };
+        auto here = [&](const std::string& entry) { for (const auto& m : mine) if (SameEntry(entry, m)) return true; return false; };
+        Log(L"mods: sync: lobby %S has %zu mod(s) (%S); here %S", lobbyId.c_str(), wanted.size(), lobbyTag.empty() ? "none" : lobbyTag.c_str(),
+            mine.empty() ? "none" : Joined(mine).c_str());
+
+        bool restartAsked = false, changed = false;
+        auto fail = [&](const std::string& reason)
+        {
+            Log(L"mods: sync: not joining lobby %S - %S", lobbyId.c_str(), reason.c_str());
+            SyncSay("Couldn't join: " + reason);
+            Sleep(5000);                          // the reason stays up a moment before the game says it couldn't join
+            DeleteFileW((LocalStatePath() + L"\\pdnet\\lobby-mods.txt").c_str());
+            if (changed)                          // the backup: this PC's own mods (settings.ini's list) back, now
+            {
+                SyncSay("Couldn't join: " + reason + "\nPutting your own mods back...");
+                std::string why;
+                Live r = ApplyLive("lobby sync failed: this PC's own mods back", 180000, why);
+                if (r != Live::Done)
+                {
+                    SyncSay("Your own mods couldn't come back now (" + why.substr(0, 60) + ").\nThey will at the next game start.");
+                    Sleep(4000);
+                }
+            }
+            if (restartAsked)                     // the lobby's mods for the next start
             {
                 std::string why;
-                Live result = Live::Done;
-                if (Differs(lobbyTag))
-                {
-                    if (!RequestForNextStart(lobbyId, lobbyTag, why))
-                    {
-                        JoinText("Not loaded: " + why + ". B: leave");
-                        return;
-                    }
-                    result = ApplyLive("joining a lobby", 900000, why);
-                }
-                if (!wanted()) return;
-                if (!Differs(lobbyTag))
-                {
-                    Log(L"mods: the lobby's mods are loaded (try %d)", attempt);
-                    g_joinLoading = false;
-                    return;
-                }
-                if (result == Live::Restart)
-                {
-                    RequestForNextStart(lobbyId, lobbyTag, why); // for that restart
-                    JoinText("Some load only at game start. Press B to leave,\nrestart the game and join again.");
-                    Log(L"mods: the lobby's mods need a game restart: %S", why.c_str());
-                    return;
-                }
-                std::string missing = Missing(lobbyTag);
-                if (attempt > 1 || result != Live::NotNow)
-                    JoinText((missing.empty() ? "Not loaded yet" : "Couldn't get " + missing.substr(0, 40)) + ". Trying again...\nB: leave");
-                Log(L"mods: the lobby's mods aren't all here (try %d): %S %S", attempt, missing.c_str(), why.c_str());
-                for (int i = 0; i < (result == Live::NotNow ? 10 : 100) && wanted(); ++i) Sleep(100);
+                RequestForNextStart(lobbyId, lobbyTag, why);
             }
-        }).detach();
+            g_syncing = false;
+            return false;
+        };
+
+        if (!GetConfig().lobbyModsAuto) return fail("lobby mods are off here (settings: lobby_mods=off)");
+        if (!LiveAvailable()) return fail(pdpl::NotLiveWhy());
+
+        // The steps: what the lobby doesn't use goes first, then each of its mods that isn't here (lobby order).
+        std::vector<std::string> keep, load;
+        for (const auto& e : wanted) (here(e) ? keep : load).push_back(e);
+        bool extras = false;
+        for (const auto& e : mine) { bool used = false; for (const auto& w : wanted) used = used || SameEntry(w, e); extras = extras || !used; }
+        size_t total = wanted.size(), done = keep.size();
+        std::vector<std::string> now = keep;       // the lobby's mods in use so far, in the lobby's order
+        auto inOrder = [&](std::vector<std::string> v)
+        {
+            std::vector<std::string> out;
+            for (const auto& e : wanted) if (std::find(v.begin(), v.end(), e) != v.end()) out.push_back(e);
+            return out;
+        };
+        auto step = [&](const std::string& label, const std::string& entry) -> bool
+        {
+            if (g_syncCancel) return fail("stopped (B)");
+            SyncSay(label);
+            std::vector<std::string> target = now;
+            if (!entry.empty()) target.push_back(entry);
+            target = inOrder(target);
+            std::string why;
+            if (!RequestForNextStart(lobbyId, Joined(target), why)) return fail(why);
+            changed = true;
+            Live r = ApplyLive("syncing a lobby's mods", 180000, why);
+            if (r == Live::Restart)
+            {
+                restartAsked = true;
+                return fail((entry.empty() ? std::string("a mod") : nameOf(entry)) + " loads only at game start.\nRestart the game and join again (it's set up).");
+            }
+            if (r == Live::Busy) return fail("still downloading " + (entry.empty() ? std::string("") : nameOf(entry)) + ".\nJoin again in a moment.");
+            if (r != Live::Done) return fail(why.empty() ? std::string("the mods couldn't change") : why);
+            names = Names();                     // a mod new here has its name now
+            // The exact version: archive and release as the lobby's
+            std::vector<std::string> in;
+            if (std::string own = LobbyTag(); !own.empty()) in = Fields(own, ',');
+            bool inNow = false;
+            for (const auto& e : in) inNow = inNow || SameEntry(entry, e);
+            if (!entry.empty() && !inNow)
+            {
+                auto id = Fields(entry, ':')[0];
+                std::string got;
+                for (const auto& e : in) if (Fields(e, ':')[0] == id) got = e;
+                Log(L"mods: sync: %S - wanted %S, here now %S", id.c_str(), entry.c_str(), got.empty() ? "nothing" : got.c_str());
+                if (got.empty()) return fail("couldn't get " + nameOf(entry) + ".");
+                auto g = Fields(got, ':');
+                return fail("version differs: " + nameOf(entry) + " in the lobby,\n" + (g.size() > 2 && !g[2].empty() ? g[2] : "another build") + " here.");
+            }
+            now = target;
+            Sleep(1000);                         // a second between mods: each one in before the next
+            return true;
+        };
+
+        if (extras && !step("Syncing mods: turning off what the lobby doesn't use", "")) return false;
+        for (const auto& e : load)
+            if (!step("Syncing mods (" + std::to_string(++done) + "/" + std::to_string(total) + "): " + nameOf(e), e)) return false;
+        if (Differs(lobbyTag)) return fail("the mods still differ from the lobby's.");
+        SyncSay(total ? "Mods synced (" + std::to_string(total) + "/" + std::to_string(total) + ") - joining" : "Mods synced - joining");
+        Log(L"mods: sync: done, the lobby's mods are in use (%zu)", total);
+        Sleep(500);
+        g_syncing = false;
         return true;
     }
 
-    bool LobbyLoading() { return g_joinLoading; }
+    bool Syncing() { return g_syncing; }
+    void CancelSync() { if (g_syncing && !g_syncCancel.exchange(true)) Log(L"mods: sync: B - stopping after this mod"); }
 
-    std::string LobbyLoadingText()
+    std::string SyncText()
     {
-        std::lock_guard guard(g_joinLock);
-        return g_joinText;
+        std::lock_guard guard(g_syncLock);
+        return g_syncText;
     }
 
     void LobbyLeft()
     {
         uint32_t number = ++g_joinNumber;
-        bool loading = g_joinLoading.exchange(false);
-        if (loading) Log(L"mods: lobby left while its mods were loading");
         // This PC's own mods again, once out of the lobby (a restart the lobby needs keeps its request: nothing was changed).
         std::thread([number]
         {

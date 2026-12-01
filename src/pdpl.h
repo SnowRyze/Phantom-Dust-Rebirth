@@ -25,6 +25,8 @@ namespace pdnet::pdpl
     // build of 2026-11-23 (PhysicsFS's and its open_mutex, which its CreateFile2 hook holds for each file the game opens;
     // it's held here too, so no file is being looked up meanwhile). LiveReady: all of them are there.
     bool LiveReady();
+    // Why mods can't change while the game runs (for messages): safe mode, PDPL not loaded, or an old PDPL.
+    std::string NotLiveWhy();
     // Takes every archive (what's mounted between PDPL's mods folder and the game folder) out. Loose files and the game's
     // own stay. False (with the reason) if some couldn't be: those taken out are put back by MountArchives.
     bool UnmountArchives(std::string& why);
