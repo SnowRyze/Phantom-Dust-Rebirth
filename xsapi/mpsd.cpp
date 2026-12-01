@@ -812,23 +812,29 @@ namespace pdnet::mpsd
                 }
                 else
                 {
-                    // Mods: a lobby with other gameplay mods is joined, and they load in the lobby (mods::JoinLobby). Only where
-                    // PDPL can't do that is it refused and set up for the next game start (mods::RequestForNextStart).
-                    if (auto peek = lobbies::Read(lobbyId))
+                    // Mods (the user, 2026-12-01): BEFORE joining, the lobby's mod list (PD_MODS) is read and this PC's mods are
+                    // synced to it, mod by mod, with the "Syncing mods (k/n)" pop-up (mods::SyncForLobby). Only when every mod
+                    // matches the lobby's exactly (archive and release) is the lobby joined, the normal way; nothing about
+                    // mods happens in the lobby or while connecting. Couldn't sync: not joined (the pop-up says why).
+                    if (doc.templateName == L"SearchableGame")
                     {
-                        std::string tag = lobbies::Joined(peek->attributes, "PD_MODS");
-                        if (doc.templateName == L"SearchableGame" && mods::Differs(tag) && !mods::JoinLobby(lobbyId, tag))
+                        auto peek = lobbies::Read(lobbyId);
+                        if (!peek && mods::InUse())
                         {
-                            std::string why;
-                            bool asked = mods::RequestForNextStart(lobbyId, tag, why);
-                            Log(L"xsapi-pdnet: not joining lobby %S: its mods (%S) aren't the ones in use (%S) - %S", lobbyId.c_str(), tag.empty() ? "none" : tag.c_str(),
-                                mods::LobbyTag().empty() ? "none" : mods::LobbyTag().c_str(), asked ? "restart the game and join again" : why.c_str());
+                            Log(L"xsapi-pdnet: not joining lobby %S: its mod list couldn't be read (mods are in use here)", lobbyId.c_str());
                             status = mp::WriteSessionStatus::HandleNotFound; // the game's "couldn't join"
-                            if (asked) gamepatches::ModLobbyRefused(); // its message says why
                             return nullptr;
                         }
-                    }                    lobby = lobbies::Join(lobbyId, MemberAttributes(*mine));
-                    if (!lobby && mods::LobbyLoading()) mods::LobbyLeft(); // not joined after all
+                        std::string tag = peek ? lobbies::Joined(peek->attributes, "PD_MODS") : std::string();
+                        if (peek && mods::Differs(tag) && !mods::SyncForLobby(lobbyId, tag))
+                        {
+                            status = mp::WriteSessionStatus::HandleNotFound; // the game's "couldn't join"
+                            gamepatches::ModLobbyRefused();
+                            return nullptr;
+                        }
+                    }
+                    lobby = lobbies::Join(lobbyId, MemberAttributes(*mine));
+                    if (!lobby && mods::LobbyStart()) mods::LobbyLeft(); // synced for it, but not joined after all: own mods back
                     if (!lobby && remote)
                     {
                         status = doc.members.size() >= doc.maxMembers ? mp::WriteSessionStatus::Conflict : mp::WriteSessionStatus::HandleNotFound;

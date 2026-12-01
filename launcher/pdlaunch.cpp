@@ -1536,6 +1536,17 @@ int wmain(int argc, wchar_t** argv)
     if (game)
     {
         WaitForSingleObject(game, INFINITE);
+        // The game closed before the title screen (mods-boot.txt still there): a crash makes the next start go without
+        // mods (InjectPdpl), but a game simply closed or restarted mustn't (the user, 2026-12-01: two quick restarts left
+        // PDPL out, so a lobby's mods couldn't be synced: "mods can't change while the game runs here").
+        DWORD code = 0;
+        std::wstring boot = localState.empty() ? L"" : localState + L"\\pdnet\\mods-boot.txt";
+        if (!boot.empty() && GetExitCodeProcess(game, &code) && GetFileAttributesW(boot.c_str()) != INVALID_FILE_ATTRIBUTES)
+        {
+            bool crashed = code >= 0xC0000000u || code == 0x80000003u;
+            if (!crashed) DeleteFileW(boot.c_str());
+            Log(L"game exited before the title screen (code 0x%08lX)%s", code, crashed ? L" - a crash: the next start goes without mods" : L" - not a crash: mods stay on");
+        }
         CloseHandle(game);
         if (injected && !localState.empty()) CloseDiscordMessage(localState);
     }
