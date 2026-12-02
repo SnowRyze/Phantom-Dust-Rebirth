@@ -8,10 +8,10 @@
 #   release=, file=, sha256=  the newest release's tag, download and sha256: filled in every 5 minutes by the repo's
 #           "Mod catalog releases" GitHub Action (and by this app), so games download without GitHub lookups of their own
 map-aquarium     eradication0/phantom-dust-map-aquarium  release=0.15 file=https://github.com/eradication0/phantom-dust-map-aquarium/releases/download/0.15/Aquarium.0.15.zip sha256=04b3b832ba0e70518f6d76a0a71d203a90e6946b2a00e271721a4af922895844
-map-construct    Slowpooch/PhantomDustConstructMap  release=0.8.1 file=https://github.com/Slowpooch/PhantomDustConstructMap/releases/download/0.8.1/Construct.0.8.1.zip sha256=fe8721715a3eef1ee5af11a2409203fb663d8c112c6584f64c4b26f2e019e6f0
+map-construct    Slowpooch/PhantomDustConstructMap  release=0.8.3 file=https://github.com/Slowpooch/PhantomDustConstructMap/releases/download/0.8.3/Construct.0.8.3.zip sha256=750ef4d9d2689b2d8a9ef992646d3a593a9e6be9e0317860bb8a9fc28cb60c7d
 map-ascension    eat872338/phantom-dust-map-ascension  release=0.4 file=https://github.com/eat872338/phantom-dust-map-ascension/releases/download/0.4/Ascension.0.4.zip sha256=81cf89add7ed937bced96bc1ef7e84f27469c47a4b43ca80123d937c3d8053fd
 ashes2dust       toafster/phantomdust-ashes2dust  release=v2.1.8 file=https://github.com/toafster/phantomdust-ashes2dust/releases/download/v2.1.8/Ashes2Dust-v2.1.8.zip sha256=337db28d41d12b64b6237c45f821957b1b5e7ab18ffaa8d5a582e23449a60823
-station          McLyntree/PD_Station  release=v0.1.4-gb file=https://github.com/McLyntree/PD_Station/releases/download/v0.1.4-gb/station-v0.1.4-gb.zip sha256=fce040f8598d6d0836cd552f751f99bb574176fca2bdfefbd6f9a4710c7f8e13
+station          McLyntree/PD_Station  release=v0.2.0-gb file=https://github.com/McLyntree/PD_Station/releases/download/v0.2.0-gb/station-v0.2.0-gb.zip sha256=3e9e25e63b228c46671ec75d0e4e9841fe713fedf55a4a3e8e6335e24b710710
 svs-oil-rig      SnowRyze/SvS-Oil-Rig  release=0.4 file=https://github.com/SnowRyze/SvS-Oil-Rig/releases/download/0.4/SvS_Oil_Rig.0.4.zip sha256=6dde1413c531ea8d0bc78099123e69136dc658ba499dfc5d57faa2c9a28f11ca
 better-twisters  SnowRyze/Better-Twisters  plugin  release=0.4 file=https://github.com/SnowRyze/Better-Twisters/releases/download/0.4/better-twisters-0.2.1.zip sha256=175120e80966f30ca71b1d4dff64b764fa10583c2c0306a03a4d978633439f77
 butterfly        eat872338/pd_butterfly  release=0.1 file=https://github.com/eat872338/pd_butterfly/releases/download/0.1/butterfly.0.1.zip sha256=866bbbca571f06f4fdbfa181c30034fc4d84915a55b244d4b1bd73759c81f7e1
