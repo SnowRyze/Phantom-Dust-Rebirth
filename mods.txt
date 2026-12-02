@@ -8,7 +8,7 @@
 #   release=, file=, sha256=  the newest release's tag, download and sha256: filled in every 5 minutes by the repo's
 #           "Mod catalog releases" GitHub Action (and by this app), so games download without GitHub lookups of their own
 map-aquarium     eradication0/phantom-dust-map-aquarium  release=0.15 file=https://github.com/eradication0/phantom-dust-map-aquarium/releases/download/0.15/Aquarium.0.15.zip sha256=04b3b832ba0e70518f6d76a0a71d203a90e6946b2a00e271721a4af922895844
-map-construct    Slowpooch/PhantomDustConstructMap  release=0.8.3 file=https://github.com/Slowpooch/PhantomDustConstructMap/releases/download/0.8.3/Construct.0.8.3.zip sha256=750ef4d9d2689b2d8a9ef992646d3a593a9e6be9e0317860bb8a9fc28cb60c7d
+map-construct    Slowpooch/PhantomDustConstructMap  release=0.8.5 file=https://github.com/Slowpooch/PhantomDustConstructMap/releases/download/0.8.5/Construct.0.8.5.zip sha256=ecfcdb20eceb7de61ee5f26afb4667e5a5f29f527cbd4d620fbefef53ca6c5f4
 map-ascension    eat872338/phantom-dust-map-ascension  release=0.4 file=https://github.com/eat872338/phantom-dust-map-ascension/releases/download/0.4/Ascension.0.4.zip sha256=81cf89add7ed937bced96bc1ef7e84f27469c47a4b43ca80123d937c3d8053fd
 ashes2dust       toafster/phantomdust-ashes2dust  release=v2.1.8 file=https://github.com/toafster/phantomdust-ashes2dust/releases/download/v2.1.8/Ashes2Dust-v2.1.8.zip sha256=337db28d41d12b64b6237c45f821957b1b5e7ab18ffaa8d5a582e23449a60823
 station          McLyntree/PD_Station  release=v0.2.0-gb file=https://github.com/McLyntree/PD_Station/releases/download/v0.2.0-gb/station-v0.2.0-gb.zip sha256=3e9e25e63b228c46671ec75d0e4e9841fe713fedf55a4a3e8e6335e24b710710
