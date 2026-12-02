@@ -14,3 +14,4 @@ ashes2dust       toafster/phantomdust-ashes2dust  release=v2.1.8 file=https://gi
 station          McLyntree/PD_Station  release=v0.1.4-gb file=https://github.com/McLyntree/PD_Station/releases/download/v0.1.4-gb/station-v0.1.4-gb.zip sha256=fce040f8598d6d0836cd552f751f99bb574176fca2bdfefbd6f9a4710c7f8e13
 svs-oil-rig      SnowRyze/SvS-Oil-Rig  release=0.4 file=https://github.com/SnowRyze/SvS-Oil-Rig/releases/download/0.4/SvS_Oil_Rig.0.4.zip sha256=6dde1413c531ea8d0bc78099123e69136dc658ba499dfc5d57faa2c9a28f11ca
 better-twisters  SnowRyze/Better-Twisters  plugin  release=0.4 file=https://github.com/SnowRyze/Better-Twisters/releases/download/0.4/better-twisters-0.2.1.zip sha256=175120e80966f30ca71b1d4dff64b764fa10583c2c0306a03a4d978633439f77
+butterfly        eat872338/pd_butterfly  release=0.1 file=https://github.com/eat872338/pd_butterfly/releases/download/0.1/butterfly.0.1.zip sha256=866bbbca571f06f4fdbfa181c30034fc4d84915a55b244d4b1bd73759c81f7e1
