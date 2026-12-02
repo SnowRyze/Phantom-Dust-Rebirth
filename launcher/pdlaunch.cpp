@@ -1186,9 +1186,10 @@ namespace
         }
 
         std::wstring repo = Setting(L"update_repo", L"SnowRyze/Phantom-Dust-Rebirth");
-        // Newest first, 100 to a page. The experimental channel's newest is on the first page; a Stable can be far down
-        // (Experimentals and Conceptual kits pile up on top of it: with 30 a page, stable-10 had dropped off the list and
-        // Stable kits saw no Stable at all), so that channel reads on until it has seen one, 5 pages at most.
+        // 100 to a page, every page (5 at most), for every channel: GitHub orders releases by their commit's date, not by
+        // build, so the newest build can be anywhere. Experimental 227, built on a PC whose clock was 3 days behind, sorted
+        // below 100 older releases, and Experimental kits (which read only the first page) never saw it (the user,
+        // 2026-12-02). Earlier, with 30 a page, stable-10 had dropped off the list the same way.
         std::string json;
         for (int page = 1; page <= 5; ++page)
         {
@@ -1200,7 +1201,7 @@ namespace
                 return;
             }
             json += more;
-            if (experimental || more.find(tagPrefix) != std::string::npos || more.find("\"tag_name\"") == std::string::npos) break;
+            if (more.find("\"tag_name\"") == std::string::npos) break; // past the last release
         }
         // Releases come newest first; in each, "prerelease" comes before its assets. The highest build on the channel wins.
         int best = 0;
