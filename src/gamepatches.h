@@ -83,6 +83,11 @@ namespace pdnet::gamepatches
     // Theatre films: slot's Advanced pick (the PD_VARIANT text, "1|slot|character|colour|dodge|set") while that slot plays
     // a variant, into `out`; false (and "") for a normal pick.
     bool FilmVariant(int slot, char* out, size_t size);
+    // Custom maps (all in stage entry 30, read when picked): the mod id of the map entry 30 is now (a film's snapshot), and
+    // a map mod's .dat bytes (older films without the mod id: their capsule spots are matched against each map's).
+    std::string ActiveMapId();
+    std::vector<std::string> MapModIds();
+    bool MapDatBytes(const std::string& id, std::string& out);
 
     // The multiplayer rating as kept in the save (progress.dat; 0x1405b1370), or -1 before the save is loaded.
     int SavedRating();

@@ -1,6 +1,7 @@
 // Mod loader step 2 (Conceptual): see modsync.h.
 #include "modsync.h"
 #include "mapslots.h"
+#include "zipread.h"
 #include <windows.h>
 #include <algorithm>
 #include <cctype>
@@ -263,6 +264,13 @@ namespace modsync
         bool ListEntries(const std::wstring& archive, bool sevenZip, std::vector<std::string>& entries)
         {
             std::string out;
+            // A plain zip: its central directory read here (zipread.h), no tar run (2026-12-04, the user: startup ran many
+            // unzip operations, two tar runs per file read). Anything zipread can't read falls back to the tools.
+            if (!sevenZip && Extension(archive) == L".zip")
+            {
+                std::vector<std::string> names;
+                if (zipread::List(std::filesystem::path(archive), names)) { entries.insert(entries.end(), names.begin(), names.end()); return true; }
+            }
             if (!sevenZip)
             {
                 if (!RunCapture(L"\"" + Tar() + L"\" -tf \"" + archive + L"\"", 30000, out)) return false;
@@ -286,6 +294,7 @@ namespace modsync
 
         bool ReadEntry(const std::wstring& archive, bool sevenZip, const std::string& entry, std::string& out)
         {
+            if (!sevenZip && Extension(archive) == L".zip" && zipread::Read(std::filesystem::path(archive), entry, out)) return true;
             if (!sevenZip) return RunCapture(L"\"" + Tar() + L"\" -xOf \"" + archive + L"\" \"" + Wide(entry) + L"\"", 30000, out);
             return RunCapture(L"\"" + SevenZip() + L"\" e -so -sccUTF-8 \"" + archive + L"\" \"" + Wide(entry) + L"\"", 30000, out);
         }
@@ -1487,16 +1496,55 @@ namespace modsync
             for (const auto& m : mods)
             {
                 if (!m.isMap || !m.enabled || m.path.empty() || (!m.problem.empty() && m.problem.rfind("has plugins", 0) == 0)) continue;
+                // Only the names of its .alr / .dat (pdnet reads them out of the archive when the map is picked) and its
+                // preview: no map file is read here (2026-12-04, the user: maps load only when picked).
                 mapslots::MapMod map{ m.id, m.name.empty() ? m.id : m.name };
+                std::string alrEntry, datEntry;
                 for (const auto& p : m.files)
                 {
                     if (p.find('/') != std::string::npos) continue;
                     std::wstring ext = Extension(Wide(p));
-                    if (ext == L".alr" && map.alr.empty()) ExtractGameFile(m, p, map.alr);
-                    else if (ext == L".dat" && map.dat.empty()) ExtractGameFile(m, p, map.dat);
+                    if (ext == L".alr" && alrEntry.empty()) alrEntry = p;
+                    else if (ext == L".dat" && datEntry.empty()) datEntry = p;
                     else if (p == "preview.png" || (map.preview.empty() && (ext == L".png" || ext == L".jpg"))) ExtractGameFile(m, p, map.preview);
                 }
-                if (map.alr.empty() || map.dat.empty()) { log(L"mods: %S: its map files couldn't be read - no map slot", m.id.c_str()); continue; }
+                if (alrEntry.empty() || datEntry.empty()) { log(L"mods: %S: no .alr / .dat at its root - not in the map picker", m.id.c_str()); continue; }
+                // A plain zip pdnet can read (zipread: stored or deflated entries): named by its path and entries.
+                bool plain = false;
+                std::vector<zipread::Entry> zipEntries;
+                if (m.ext == L".zip" && zipread::Directory(std::filesystem::path(m.path), zipEntries))
+                {
+                    int found = 0;
+                    for (const auto& z : zipEntries)
+                        if ((GamePath(z.name) == alrEntry || GamePath(z.name) == datEntry) && !(z.flags & 1) && (z.method == 0 || z.method == 8)) ++found;
+                    plain = found == 2;
+                }
+                if (plain)
+                {
+                    map.archive = Utf8(m.path);
+                    map.alr = alrEntry;
+                    map.dat = datEntry;
+                }
+                else
+                {
+                    // Anything else (.7z, zip64...): its two files unpacked once into pdnet\map-cache (named by the
+                    // archive's size and time, so a new version gets new files) and named as files.
+                    std::wstring cache = pdnetDir + L"\\map-cache", stem = cache + L"\\" + Wide(m.id) + L"-" + std::to_wstring(m.size) + L"-" + std::to_wstring(m.mtime);
+                    CreateDirectoryW(cache.c_str(), nullptr);
+                    bool ok = true;
+                    const std::vector<std::pair<std::string, std::wstring>> files = { { alrEntry, L".alr" }, { datEntry, L".dat" } };
+                    for (const auto& [entry, ext] : files)
+                    {
+                        if (Exists(stem + ext)) continue;
+                        std::string bytes;
+                        ok = ok && ExtractGameFile(m, entry, bytes) && WriteText(stem + ext, bytes);
+                    }
+                    if (!ok) { log(L"mods: %S: its map files couldn't be read - not in the map picker", m.id.c_str()); continue; }
+                    for (const auto& f : List(cache)) // older versions of this map's files
+                        if (!f.dir && f.name.rfind(Wide(m.id) + L"-", 0) == 0 && (cache + L"\\" + f.name).rfind(stem, 0) != 0) DeleteFileW((cache + L"\\" + f.name).c_str());
+                    map.alr = Utf8(stem + L".alr");
+                    map.dat = Utf8(stem + L".dat");
+                }
                 maps.push_back(std::move(map));
             }
             // Every mod's preview image (preview.png, or a picture at its root), for the Mods list, on or off.

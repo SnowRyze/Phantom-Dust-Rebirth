@@ -26,6 +26,10 @@ namespace mapslots
     {
         LogFn g_log = nullptr;
         constexpr int kStripW = 254, kStripH = 112, kStripPitch = 114, kColumnW = 256, kSheetH = 1024, kPerSheet = 9;
+        // The sheet stays at most 512 wide (18 strips): a 1024-wide one (more than 18 previews: 30-odd mods, on or off)
+        // made pdnet's MNet.alr copy 512 KB bigger, and the game then loaded no map any more (the user, 2026-12-04).
+        // The Mods list's previews are quarter strips (127 x 56, four to a strip) to fit.
+        constexpr int kMaxStrips = 2 * kPerSheet, kTileW = 127, kTileH = 56;
 
         uint32_t U32(const std::string& b, size_t o) { uint32_t v = 0; if (o + 4 <= b.size()) memcpy(&v, b.data() + o, 4); return v; }
         uint16_t U16(const std::string& b, size_t o) { uint16_t v = 0; if (o + 2 <= b.size()) memcpy(&v, b.data() + o, 2); return v; }
@@ -244,77 +248,28 @@ namespace mapslots
         }
     }
 
-    const std::vector<int>& SlotNumbers()
-    {
-        static std::vector<int> numbers = []
-        {
-            std::vector<int> n;
-            for (int i = 30; i <= 64; ++i)
-                if (i % 10 != 1 && i % 10 != 9 && i != 32) n.push_back(i); // st32 is the game's own (in its map file table)
-            return n;
-        }();
-        return numbers;
-    }
-
     void Generate(const std::wstring& gameDir, const std::wstring& pdplDir, const std::wstring& pdnetDir, const std::vector<MapMod>& mapsIn, const std::vector<MapMod>& previewsIn, LogFn log)
     {
         g_log = log;
-        // Slots go by mod id, not by the player's own mod order: every PC in a lobby has the same map mods on (the
-        // lobby compares them), so the same ids give the same slots everywhere. In priority order, two players with the
-        // same maps could have them swapped (2026-11-23: one PC's "map 30" was Aquarium, another's Construct).
-        std::vector<MapMod> sorted(mapsIn);
-        std::stable_sort(sorted.begin(), sorted.end(), [](const MapMod& a, const MapMod& b) { return a.id < b.id; });
-        std::vector<MapMod> maps(sorted.begin(), sorted.begin() + (std::min)(sorted.size(), SlotNumbers().size()));
-        if (sorted.size() > maps.size()) log(L"maps: %zu map mods, only %zu slots - the ones last by id are left out", sorted.size(), maps.size());
-        std::wstring data = pdplDir + L"\\Assets\\Data", listFile = pdnetDir + L"\\map-generated.txt", slotsFile = pdnetDir + L"\\map-slots.txt", previewFile = pdnetDir + L"\\map-previews.bin";
-        std::set<std::wstring> written; // paths relative to pdplDir
-
-        auto write = [&](const std::wstring& rel, const std::string& bytes)
-        {
-            if (WriteIfChanged(pdplDir + L"\\" + rel, bytes)) written.insert(rel);
-            else log(L"maps: couldn't write %s", rel.c_str());
-        };
+        (void)gameDir;
+        // Maps by mod id (the same order on every PC with the same maps on). No map's files are written anywhere at
+        // start-up (2026-12-04, the user: "no map should be loaded in with its actual files, just load a map in real time
+        // when selected"): 27 maps as loose files in PDPL's folder (650 MB) kept the game from reaching its first menu.
+        // pdnet lists them all in the map picker and, for the one picked, reads its .alr / .dat out of the mod's archive
+        // into the one custom stage entry (30) at the match load. So there's no slot limit either.
+        std::vector<MapMod> maps(mapsIn);
+        std::stable_sort(maps.begin(), maps.end(), [](const MapMod& a, const MapMod& b) { return a.id < b.id; });
+        std::wstring listFile = pdnetDir + L"\\map-generated.txt", slotsFile = pdnetDir + L"\\map-slots.txt", previewFile = pdnetDir + L"\\map-previews.bin";
+        std::set<std::wstring> written; // paths relative to pdplDir (none now: earlier starts' files are removed below)
 
         std::vector<std::vector<uint8_t>> strips; // the maps' previews first (strip k = map k), then the Mods list's
-        std::string slots = "# map slots (pdlaunch, mapslots.cpp): slot number = stage entry = map number; preview (strip in map-previews.bin); mod id; name\n";
-        if (!maps.empty())
+        std::string slots = "# map picker (pdlaunch, mapslots.cpp): map <preview strip> <mod id> <archive (UTF-8; empty: files)> <.alr entry or file> <.dat entry or file> <name>\n";
+        for (size_t k = 0; k < maps.size(); ++k)
         {
-            // Stage list: the game's, then entries up to the last slot (blank fillers where there's no map).
-            int last = SlotNumbers()[maps.size() - 1];
-            for (const wchar_t* file : { L"stageset_en.dat", L"stageset.dat" }) // English, Japanese (the game's file names)
+            // More maps than strips: the last strip is a plain preview the rest share.
+            size_t preview = (std::min)(k, static_cast<size_t>(kMaxStrips - 1));
+            if (k < static_cast<size_t>(kMaxStrips - 1) || (k == static_cast<size_t>(kMaxStrips - 1) && maps.size() == static_cast<size_t>(kMaxStrips)))
             {
-                std::wstring rel = std::wstring(L"Assets\\Data\\setup\\stageset\\") + file;
-                std::vector<Stage> stages;
-                if (!ParseStageset(ReadAll(gameDir + L"\\" + rel), stages)) { log(L"maps: the game's %s couldn't be read", rel.c_str()); continue; }
-                stages.resize((std::min<size_t>)(stages.size(), 30));
-                for (int n = static_cast<int>(stages.size()); n <= last; ++n)
-                {
-                    Stage s;
-                    char filler[16];
-                    sprintf_s(filler, "%02d Dummy", n);
-                    s.name = s.shortName = s.internal = filler;
-                    s.map = static_cast<int16_t>(n);
-                    auto slot = std::find(SlotNumbers().begin(), SlotNumbers().end(), n);
-                    size_t k = static_cast<size_t>(slot - SlotNumbers().begin());
-                    if (slot != SlotNumbers().end() && k < maps.size())
-                    {
-                        s.name = s.shortName = maps[k].name;
-                        s.internal = "st" + std::to_string(n) + "-" + maps[k].id;
-                        s.layouts = 1;
-                        s.flag = 1;
-                    }
-                    stages.push_back(s);
-                }
-                write(rel, BuildStageset(stages));
-            }
-
-            // Map files under their slot numbers, and the previews.
-            for (size_t k = 0; k < maps.size(); ++k)
-            {
-                wchar_t name[32];
-                swprintf_s(name, L"st%02d", SlotNumbers()[k]);
-                write(std::wstring(L"Assets\\Data\\Map\\") + name + L".alr", maps[k].alr);
-                write(std::wstring(L"Assets\\Data\\Map\\") + name + L".dat", maps[k].dat);
                 std::vector<uint8_t> strip;
                 if (!DecodeImage(maps[k].preview, kStripW, kStripH, strip))
                 {
@@ -323,26 +278,34 @@ namespace mapslots
                 }
                 strips.push_back(std::move(strip));
             }
-            for (size_t k = 0; k < maps.size(); ++k)
-            {
-                slots += "slot\t" + std::to_string(SlotNumbers()[k]) + "\t" + std::to_string(k) + "\t" + maps[k].id + "\t" + maps[k].name + "\n";
-                log(L"maps: %S = st%02d (\"%S\", preview %zu)", maps[k].id.c_str(), SlotNumbers()[k], maps[k].name.c_str(), k);
-            }
+            else if (k == static_cast<size_t>(kMaxStrips - 1)) strips.push_back(PlainPreview());
+            std::string name = maps[k].name;
+            for (char& c : name) if (c == '\t' || c == '\n' || c == '\r') c = ' ';
+            slots += "map\t" + std::to_string(preview) + "\t" + maps[k].id + "\t" + maps[k].archive + "\t" + maps[k].alr + "\t" + maps[k].dat + "\t" + name + "\n";
         }
+        if (!maps.empty()) log(L"maps: %zu map(s) in the map picker (read from their mods when picked)", maps.size());
 
-        // The Mods list's previews (every mod with a preview image, by id), after the maps' strips, up to the sheet's 36.
-        std::string modPreviews = "# Mods list previews (pdlaunch, mapslots.cpp): strip in map-previews.bin; mod id\n";
+        // The Mods list's previews (every mod with a preview image, by id): quarter strips (127 x 56) after the maps' strips,
+        // four to a strip (tile q of strip k at its x + (q % 2) * 128, y + (q / 2) * 56), up to the sheet's 18 strips.
+        std::string modPreviews = "# Mods list previews (pdlaunch, mapslots.cpp): strip in map-previews.bin; mod id; quarter (0-3) of the strip\n";
         size_t modStrips = 0;
         {
             std::vector<MapMod> previews(previewsIn);
             std::stable_sort(previews.begin(), previews.end(), [](const MapMod& a, const MapMod& b) { return a.id < b.id; });
+            size_t tile = 0;
             for (const auto& p : previews)
             {
-                if (strips.size() >= 4 * kPerSheet) { log(L"mods: preview sheet full - %S's preview left out of the Mods list", p.id.c_str()); continue; }
-                std::vector<uint8_t> strip;
-                if (!DecodeImage(p.preview, kStripW, kStripH, strip)) { log(L"mods: %S: preview couldn't be read - none in the Mods list", p.id.c_str()); continue; }
-                modPreviews += "preview\t" + std::to_string(strips.size()) + "\t" + p.id + "\n";
-                strips.push_back(std::move(strip));
+                size_t strip = strips.size() - (tile % 4 ? 1 : 0), quarter = tile % 4;
+                if (!quarter && strips.size() >= static_cast<size_t>(kMaxStrips)) { log(L"mods: preview sheet full - %S's preview left out of the Mods list", p.id.c_str()); continue; }
+                std::vector<uint8_t> tilePixels;
+                if (!DecodeImage(p.preview, kTileW, kTileH, tilePixels)) { log(L"mods: %S: preview couldn't be read - none in the Mods list", p.id.c_str()); continue; }
+                if (!quarter) strips.emplace_back(static_cast<size_t>(kStripW) * kStripH * 4, 0);
+                std::vector<uint8_t>& into = strips.back();
+                int tx = static_cast<int>(quarter % 2) * 128, ty = static_cast<int>(quarter / 2) * kTileH;
+                for (int row = 0; row < kTileH; ++row)
+                    memcpy(&into[(static_cast<size_t>(ty + row) * kStripW + tx) * 4], &tilePixels[static_cast<size_t>(row) * kTileW * 4], kTileW * 4);
+                modPreviews += "preview\t" + std::to_string(strip) + "\t" + p.id + "\t" + std::to_string(quarter) + "\n";
+                ++tile;
                 ++modStrips;
             }
         }

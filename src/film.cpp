@@ -475,15 +475,12 @@ namespace pdnet::film
         if (!info.haveCapsules) return {};
         static std::map<std::wstring, std::string> known; // film path -> its map mod (the slots are read once a start)
         if (auto it = known.find(info.path); it != known.end()) return it->second;
-        std::wstring local = LocalStatePath(), maps = local.substr(0, local.find_last_of(L'\\')) + L"\\RoamingState\\mods\\Assets\\Data\\Map\\";
         std::string best;
         int bestHits = 2; // at least 3 of the film's spots
-        for (const auto& [entry, mod] : mods::MapSlots())
+        for (const std::string& mod : gamepatches::MapModIds()) // each map mod's .dat (read out of its zip, map-cache)
         {
-            wchar_t name[16];
-            swprintf_s(name, L"st%02d.dat", entry);
-            std::ifstream in(maps + name, std::ios::binary);
-            std::vector<char> d((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            std::string d;
+            if (!gamepatches::MapDatBytes(mod, d)) continue;
             std::vector<std::array<float, 3>> orbs; // every layout's orb points
             for (size_t i = 0; i + 8 <= d.size(); ++i)
             {

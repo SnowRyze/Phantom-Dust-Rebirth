@@ -13,6 +13,7 @@
 #include "mods.h"
 #include "variants.h"
 #include "p2p.h"
+#include "../launcher/zipread.h"
 #include <fstream>
 #include <winrt/Windows.ApplicationModel.Core.h>
 #include <winrt/Windows.UI.Core.h>
@@ -2254,6 +2255,7 @@ namespace pdnet::gamepatches
         std::vector<std::pair<std::string, std::string>> g_modsNotDownloaded; // id, why
         std::string g_modsPending; // mods whose change waits for the next game start
         std::map<std::string, int> g_modPreviewStrip; // mod id -> its preview's strip in map-previews.bin (mod-previews.txt)
+        std::map<std::string, int> g_modPreviewQuarter; // mod id -> which quarter of that strip (127 x 56), -1 the whole strip
 
         std::vector<std::string> SplitFields(const std::string& s, char sep) // empty fields kept
         {
@@ -2342,12 +2344,17 @@ namespace pdnet::gamepatches
                         if (place(m) < static_cast<ptrdiff_t>(order.size())) m.on = std::find(enabled.begin(), enabled.end(), m.id) != enabled.end();
             }
             g_modPreviewStrip.clear();
+            g_modPreviewQuarter.clear();
             std::ifstream previews(LocalStatePath() + L"\\pdnet\\mod-previews.txt", std::ios::binary);
             while (std::getline(previews, line))
             {
                 if (!line.empty() && line.back() == '\r') line.pop_back();
                 auto f = SplitFields(line, '\t');
-                if (f[0] == "preview" && f.size() > 2) g_modPreviewStrip[f[2]] = atoi(f[1].c_str());
+                if (f[0] == "preview" && f.size() > 2)
+                {
+                    g_modPreviewStrip[f[2]] = atoi(f[1].c_str());
+                    g_modPreviewQuarter[f[2]] = f.size() > 3 && !f[3].empty() ? atoi(f[3].c_str()) : -1;
+                }
             }
             Log(L"mods: list: %zu mod(s) from mods-state.txt, %zu preview(s)", g_mods.size(), g_modPreviewStrip.size());
         }
@@ -4043,13 +4050,24 @@ namespace pdnet::gamepatches
         //   worked out from the row.
         // A slot counts only if the game's stage table has it with the multiplayer flag (the stage list came from PDPL).
         MenuCommandFn g_addIdItem = nullptr; // menu command 59 (HookedAddIdItem, below)
-        struct MapSlot { int entry; int sprite; std::string name; std::string mod; }; // sprite: the slot's strip in map-previews.bin
+        // Since 2026-12-04 (the user: "no map should be loaded in with its actual files, just load a map in real time
+        // when selected in the list"): every map mod that's on is a row of the picker (map-slots.txt "map" lines, no
+        // limit), and all of them share ONE stage entry, kCustomEntry (30). The pick makes a map the active one (its name
+        // goes into entry 30; online the host puts its id in the lobby attribute PD_MAP), and at the match load its .alr /
+        // .dat are read out of the mod's zip (zipread) into LocalState\pdnet\map-cache and handed to the game when it opens
+        // Map\st30.alr / .dat (HookedCreateFile2). Nothing of a map is in PDPL's folder any more.
+        struct MapSlot { int entry; int sprite; std::string name, id, archive, alr, dat; }; // sprite: its strip in map-previews.bin
         std::vector<MapSlot> g_mapSlots;
+        constexpr int kCustomEntry = 30;
+        std::mutex g_activeMapLock;
+        std::string g_activeMapId;          // the map in entry 30 (this PC's pick, or the lobby's at the match load)
+        std::wstring g_customFiles[2];      // what the game gets for Map\st30.alr / .dat; empty: the game's own open
+        std::string CurrentGameLobby();     // (below, with the variants: the game lobby this PC is in, "" none)
         std::atomic<int> g_mapPreviewSprite{ -1 }; // MNET's sprite for the map previews (MakeMnetCopy); -1 none
         uint32_t* MnetHandles();                   // (below, with the character select)
         int16_t* SpriteRect(uint32_t handle);      // (below, with the lobby banners)
         std::atomic<int> g_mapWindow{ -1 };   // the window the map picker's rows went into; -1 none yet
-        int8_t g_mapRowSlot[256];             // row -> index into g_mapSlots; -1 a script row
+        int16_t g_mapRowSlot[256];            // row -> index into g_mapSlots; -1 a script row
         constexpr int kStageEntrySize = 0x28; // the stage table at 0x140509ba0 (+0 name, +0x18 map number, +0x20 flag)
 
         bool MapSlotInTable(int entry)
@@ -4067,44 +4085,102 @@ namespace pdnet::gamepatches
         void EnsureStageEntries(const wchar_t* when)
         {
             if (g_mapSlots.empty()) return;
-            int last = 0;
-            for (const MapSlot& s : g_mapSlots) last = (std::max)(last, s.entry);
             int32_t* count = reinterpret_cast<int32_t*>(At(0x14050a5d0));
             uint8_t* table = At(0x140509ba0);
             int now = *count;
-            if (now < 30 || now > 65 || last >= 65) return; // not loaded yet, or not the table this pdnet knows
-            bool missing = now <= last;
-            for (const MapSlot& s : g_mapSlots)
-                missing = missing || *reinterpret_cast<int32_t*>(table + s.entry * kStageEntrySize + 0x18) != s.entry ||
-                          *reinterpret_cast<int32_t*>(table + s.entry * kStageEntrySize + 0x20) != 1;
-            if (!missing) return;
-            for (int n = 30; n <= last; ++n)
-            {
-                const MapSlot* slot = nullptr;
-                for (const MapSlot& s : g_mapSlots) if (s.entry == n) slot = &s;
-                if (n < now && !slot) continue; // an entry that's there already
-                uint8_t* e = table + n * kStageEntrySize;
-                if (slot) sprintf_s(g_stageText[n][0], "%s", slot->name.substr(0, 47).c_str()), sprintf_s(g_stageText[n][1], "st%02d", n);
-                else sprintf_s(g_stageText[n][0], "%02d Dummy", n), sprintf_s(g_stageText[n][1], "%02d Dummy", n);
-                memset(e, 0, kStageEntrySize);
-                const char* name = g_stageText[n][0];
-                *reinterpret_cast<const char**>(e) = name;                     // name
-                *reinterpret_cast<const char**>(e + 8) = name;                 // short name (the loading screen's)
-                *reinterpret_cast<const char**>(e + 0x10) = g_stageText[n][1]; // internal name
-                *reinterpret_cast<int32_t*>(e + 0x18) = n;
-                *reinterpret_cast<int32_t*>(e + 0x1c) = slot ? 1 : 0;
-                *reinterpret_cast<int32_t*>(e + 0x20) = slot ? 1 : 0;
-            }
-            if (*count < last + 1) *count = last + 1;
-            Log(L"gamepatch: map picker: the game's stage table had %d entries, new map entries filled in (%d now; %s)", now, *count, when);
+            if (now < 30 || now > 65) return; // not loaded yet, or not the table this pdnet knows
+            uint8_t* e = table + kCustomEntry * kStageEntrySize;
+            bool ok = now > kCustomEntry && *reinterpret_cast<int32_t*>(e + 0x18) == kCustomEntry && *reinterpret_cast<int32_t*>(e + 0x20) == 1 &&
+                      *reinterpret_cast<const char**>(e) == g_stageText[kCustomEntry][0];
+            if (ok) return;
+            if (!g_stageText[kCustomEntry][0][0]) sprintf_s(g_stageText[kCustomEntry][0], "Modded map");
+            sprintf_s(g_stageText[kCustomEntry][1], "st%02d", kCustomEntry);
+            memset(e, 0, kStageEntrySize);
+            const char* name = g_stageText[kCustomEntry][0];
+            *reinterpret_cast<const char**>(e) = name;                                 // name
+            *reinterpret_cast<const char**>(e + 8) = name;                             // short name (the loading screen's)
+            *reinterpret_cast<const char**>(e + 0x10) = g_stageText[kCustomEntry][1];  // internal name
+            *reinterpret_cast<int32_t*>(e + 0x18) = kCustomEntry;
+            *reinterpret_cast<int32_t*>(e + 0x1c) = 1;
+            *reinterpret_cast<int32_t*>(e + 0x20) = 1;
+            if (*count < kCustomEntry + 1) *count = kCustomEntry + 1;
+            Log(L"gamepatch: map picker: stage entry %d is the custom map (table %d entries -> %d; %s)", kCustomEntry, now, *count, when);
         }
 
-        bool IsMapSlot(int entry)
+        // Makes slot k the map in entry 30 (its name for the picker, the lobby and the loading screen).
+        void SetActiveMap(const MapSlot& m)
         {
-            for (const MapSlot& s : g_mapSlots)
-                if (s.entry == entry) return MapSlotInTable(entry);
-            return false;
+            {
+                std::lock_guard guard(g_activeMapLock);
+                g_activeMapId = m.id;
+            }
+            sprintf_s(g_stageText[kCustomEntry][0], "%s", m.name.substr(0, 47).c_str()); // the table points at this text
         }
+
+        std::wstring FromUtf8(const std::string& s)
+        {
+            int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0);
+            std::wstring w(n, L'\0');
+            MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), w.data(), n);
+            return w;
+        }
+
+        bool WriteWholeFile(const std::wstring& path, const std::string& bytes);
+        bool ReadWholeFile(const std::wstring& path, std::vector<uint8_t>& data, size_t limit);
+
+        // The map's .alr / .dat as files the game can open: its own files (archives pdnet can't read: pdlaunch unpacked
+        // them), else read out of the mod's zip into map-cache\<id>.alr / .dat (kept while the zip is the same: its
+        // size and time in <id>.src). False if they can't be had.
+        bool PrepareMapFiles(const MapSlot& m, std::wstring out[2])
+        {
+            if (m.archive.empty())
+            {
+                out[0] = FromUtf8(m.alr), out[1] = FromUtf8(m.dat);
+                return GetFileAttributesW(out[0].c_str()) != INVALID_FILE_ATTRIBUTES && GetFileAttributesW(out[1].c_str()) != INVALID_FILE_ATTRIBUTES;
+            }
+            std::wstring archive = FromUtf8(m.archive), dir = LocalStatePath() + L"\\pdnet\\map-cache", base = dir + L"\\" + FromUtf8(m.id);
+            WIN32_FILE_ATTRIBUTE_DATA info{};
+            if (!GetFileAttributesExW(archive.c_str(), GetFileExInfoStandard, &info))
+            {
+                Log(L"gamepatch: map load: %S's archive %s isn't there", m.id.c_str(), archive.c_str());
+                return false;
+            }
+            char stamp[160];
+            sprintf_s(stamp, "%lu %lu %lu %lu", info.nFileSizeHigh, info.nFileSizeLow, info.ftLastWriteTime.dwHighDateTime, info.ftLastWriteTime.dwLowDateTime);
+            std::string source = m.archive + "\n" + m.alr + "\n" + m.dat + "\n" + stamp;
+            out[0] = base + L".alr", out[1] = base + L".dat";
+            std::vector<uint8_t> was;
+            if (ReadWholeFile(base + L".src", was, 4096) && std::string(was.begin(), was.end()) == source &&
+                GetFileAttributesW(out[0].c_str()) != INVALID_FILE_ATTRIBUTES && GetFileAttributesW(out[1].c_str()) != INVALID_FILE_ATTRIBUTES)
+                return true; // read out of this zip before
+            ULONGLONG start = GetTickCount64();
+            std::vector<uint8_t> zip;
+            if (!ReadWholeFile(archive, zip, size_t(1) << 31))
+            {
+                Log(L"gamepatch: map load: %S's archive %s couldn't be read", m.id.c_str(), archive.c_str());
+                return false;
+            }
+            std::string bytes(zip.begin(), zip.end()), alr, dat;
+            zip.clear();
+            zip.shrink_to_fit();
+            if (!zipread::ReadMemory(bytes, m.alr, alr) || !zipread::ReadMemory(bytes, m.dat, dat))
+            {
+                Log(L"gamepatch: map load: %S's %S / %S couldn't be read out of %s", m.id.c_str(), m.alr.c_str(), m.dat.c_str(), archive.c_str());
+                return false;
+            }
+            CreateDirectoryW((LocalStatePath() + L"\\pdnet").c_str(), nullptr);
+            CreateDirectoryW(dir.c_str(), nullptr);
+            DeleteFileW((base + L".src").c_str());
+            if (!WriteWholeFile(out[0], alr) || !WriteWholeFile(out[1], dat) || !WriteWholeFile(base + L".src", source))
+            {
+                Log(L"gamepatch: map load: %S's files couldn't be written to %s", m.id.c_str(), dir.c_str());
+                return false;
+            }
+            Log(L"gamepatch: map load: %S read out of its archive (%zu + %zu bytes, %llu ms)", m.id.c_str(), alr.size(), dat.size(), GetTickCount64() - start);
+            return true;
+        }
+
+        bool IsMapSlot(int entry) { return entry == kCustomEntry && !g_mapSlots.empty() && MapSlotInTable(entry); }
 
         // The slot under the map picker's cursor (index into g_mapSlots), or -1.
         int CursorMapSlot()
@@ -4121,17 +4197,16 @@ namespace pdnet::gamepatches
         {
             if (position == 0) ReloadMapSlots();
             if (g_mapSlots.empty() || CurrentMenu(MenuManager()) != kStageMenu || window < 0 || position < 0) return;
-            if (position == 0) memset(g_mapRowSlot, -1, sizeof(g_mapRowSlot));
+            if (position == 0) for (auto& r : g_mapRowSlot) r = -1;
             if (args[0] != 108) return; // stage 8: the script's last row
             EnsureStageEntries(L"map picker");
+            if (!MapSlotInTable(kCustomEntry)) return;
             int row = position + 1, added = 0;
             for (size_t k = 0; k < g_mapSlots.size() && row < 256; ++k)
             {
-                if (!MapSlotInTable(g_mapSlots[k].entry)) continue;
-                const char* name = *reinterpret_cast<const char**>(At(0x140509ba0) + g_mapSlots[k].entry * kStageEntrySize);
-                int64_t item[8] = { 100 + g_mapSlots[k].entry, reinterpret_cast<int64_t>(name) };
+                int64_t item[8] = { 100 + kCustomEntry, reinterpret_cast<int64_t>(g_mapSlots[k].name.c_str()) };
                 g_addIdItem(item);
-                g_mapRowSlot[row++] = static_cast<int8_t>(k);
+                g_mapRowSlot[row++] = static_cast<int16_t>(k);
                 ++added;
             }
             g_mapWindow = window;
@@ -4189,11 +4264,22 @@ namespace pdnet::gamepatches
         int64_t HookedStagePick(int32_t* args)
         {
             int k = args ? CursorMapSlot() : -1;
-            if (k >= 0 && MapSlotInTable(g_mapSlots[k].entry))
+            if (k >= 0 && MapSlotInTable(kCustomEntry))
             {
-                int32_t a[8] = { g_mapSlots[k].entry };
-                if (args[0] != a[0]) Log(L"gamepatch: map picker: the pick %d is new map %d (the cursor's row)", args[0], a[0]);
-                else Log(L"gamepatch: map picker: new map %d picked", a[0]);
+                const MapSlot& m = g_mapSlots[k];
+                SetActiveMap(m);
+                int32_t a[8] = { kCustomEntry };
+                Log(L"gamepatch: map picker: %S (\"%S\") picked - stage %d", m.id.c_str(), m.name.c_str(), kCustomEntry);
+                // Online: the other PCs read which map from the lobby (HookedQueueMapFile); only the owner's write counts.
+                if (std::string lobby = CurrentGameLobby(); !lobby.empty())
+                {
+                    std::string id = m.id;
+                    std::thread([lobby, id]
+                    {
+                        bool ok = lobbies::Update(lobby, lobbies::Changes{ { { "PD_MAP", id } }, {} }, lobbies::Changes{});
+                        Log(L"gamepatch: map picker: PD_MAP '%S' to lobby %S - %s", id.c_str(), lobby.c_str(), ok ? L"ok" : L"FAILED (not the owner?)");
+                    }).detach();
+                }
                 return g_stagePick(a);
             }
             return g_stagePick(args);
@@ -4206,24 +4292,65 @@ namespace pdnet::gamepatches
         // a null name and crashed, Conceptual 52), so while the map number (0x140530264) is a slot its two entries are
         // swapped for pdnet's own. The game keeps the entry pointer (0x140533050), so they're never freed.
         struct MapFileEntry { const char* name; int32_t flag; int32_t pad; uint64_t zero; };
-        MapFileEntry g_mapFiles[65][2] = {};
-        char g_mapFileNames[65][2][12] = {};
+        MapFileEntry g_mapFiles[2] = {};
+        char g_mapFileNames[2][12] = {};
         using QueueMapFileFn = void (*)(int64_t list, uint64_t* entry, uint64_t buffer);
         QueueMapFileFn g_queueMapFile = nullptr;
+
+        // Which map entry 30 is at this match load: in a lobby, the host's PD_MAP (it may still be on its way: up to 3 s);
+        // else this PC's own pick. Its files made ready for HookedCreateFile2.
+        void PrepareCustomMap()
+        {
+            std::string id;
+            std::string lobby = CurrentGameLobby();
+            if (!lobby.empty())
+                for (int tries = 0; tries < 12 && id.empty(); ++tries)
+                {
+                    auto l = lobbies::Read(lobby);
+                    if (!l || !l->joined) break;
+                    auto it = l->attributes.find("PD_MAP");
+                    if (it != l->attributes.end() && !it->second.empty()) id = it->second;
+                    else Sleep(250);
+                }
+            if (id.empty())
+            {
+                std::lock_guard guard(g_activeMapLock);
+                id = g_activeMapId;
+            }
+            const MapSlot* m = nullptr;
+            for (const MapSlot& s : g_mapSlots) if (s.id == id) m = &s;
+            std::wstring files[2];
+            if (!m || !PrepareMapFiles(*m, files))
+            {
+                Log(L"gamepatch: map load: custom map '%S' %s - the game's Spiral Highway files in its place", id.c_str(), m ? L"couldn't be read" : L"isn't on here");
+                g_customFiles[0] = g_customFiles[1] = L"st02"; // HookedCreateFile2: the same path with st02
+                return;
+            }
+            SetActiveMap(*m);
+            g_customFiles[0] = files[0];
+            g_customFiles[1] = files[1];
+            Log(L"gamepatch: map load: custom map %S (\"%S\")%s", m->id.c_str(), m->name.c_str(), lobby.empty() ? L"" : L", the lobby's");
+        }
+
+        // The match load (FUN_1401d85f0) queues the map's files from a table of names by map number (0x1403f2b60, 0x18 per
+        // entry: name, list flag, 0; entries 2N and 2N + 1 are stNN.alr / stNN.dat for N up to 34, blank where a number
+        // has no map, then the ambience banks MapSE*.bin from entry 70 and st09_xx from 82) through FUN_14021ab70 (list,
+        // entry, buffer). Entry 30's are blank (map 30: entry 60 is empty, so the file loader read a null name and
+        // crashed, Conceptual 52), so while the map number (0x140530264) is 30 they're swapped for "st30.alr" / ".dat",
+        // whose opens HookedCreateFile2 hands the picked map's files. The game keeps the entry pointer, so they stay.
         void HookedQueueMapFile(int64_t list, uint64_t* entry, uint64_t buffer)
         {
             ReloadMapSlots();
             int map = *reinterpret_cast<int32_t*>(At(0x140530264));
-            if (map >= 30 && map < 65 && g_mapFiles[map][0].name)
+            if (map == kCustomEntry && !g_mapSlots.empty())
             {
                 EnsureStageEntries(L"match load");
                 auto table = reinterpret_cast<uint64_t*>(At(0x1403f2b60));
                 for (int f = 0; f < 2; ++f)
                     if (entry == table + (map * 2 + f) * 3)
                     {
-                        static int logged = 0;
-                        if (logged++ < 8) Log(L"gamepatch: map load: map %d's %S from the new map slot", map, g_mapFiles[map][f].name);
-                        entry = reinterpret_cast<uint64_t*>(&g_mapFiles[map][f]);
+                        if (f == 0) PrepareCustomMap();
+                        entry = reinterpret_cast<uint64_t*>(&g_mapFiles[f]);
                     }
             }
             g_queueMapFile(list, entry, buffer);
@@ -4234,31 +4361,24 @@ namespace pdnet::gamepatches
         {
             g_mapSlots.clear();
             g_mapWindow = -1;
-            memset(g_mapRowSlot, -1, sizeof(g_mapRowSlot));
-            for (auto& files : g_mapFiles) files[0].name = files[1].name = nullptr;
+            for (auto& r : g_mapRowSlot) r = -1;
             std::ifstream in(LocalStatePath() + L"\\pdnet\\map-slots.txt", std::ios::binary);
             std::string line;
             while (std::getline(in, line))
             {
-                int entry = 0, sprite = 0;
                 if (!line.empty() && line.back() == '\r') line.pop_back();
-                if (sscanf_s(line.c_str(), "slot\t%d\t%d", &entry, &sprite) == 2 && entry >= 30 && entry < 65 && sprite >= 0 && sprite < 36)
-                {
-                    size_t tab = 0; // the name: the 5th field
-                    for (int k = 0; k < 4 && tab != std::string::npos; ++k) tab = line.find('\t', tab + (k ? 1 : 0));
-                    std::string name = tab != std::string::npos ? line.substr(tab + 1) : "";
-                    std::string mod; // the 4th field
-                    if (size_t a = line.find('	', line.find('	', line.find('	') + 1) + 1); a != std::string::npos)
-                        mod = line.substr(a + 1, tab != std::string::npos && tab > a ? tab - a - 1 : std::string::npos);
-                    g_mapSlots.push_back({ entry, sprite, name.empty() ? "Map " + std::to_string(entry) : name, mod });
-                }
+                // map <preview strip> <mod id> <archive> <alr> <dat> <name>
+                auto f = SplitFields(line, '\t');
+                if (f.size() < 7 || f[0] != "map" || f[2].empty() || f[4].empty() || f[5].empty()) continue;
+                int sprite = atoi(f[1].c_str());
+                if (sprite < 0 || sprite >= 36) sprite = 0;
+                g_mapSlots.push_back({ kCustomEntry, sprite, f[6].empty() ? f[2] : f[6], f[2], f[3], f[4], f[5] });
             }
-            for (const MapSlot& s : g_mapSlots)
-                for (int f = 0; f < 2; ++f)
-                {
-                    sprintf_s(g_mapFileNames[s.entry][f], "st%02d.%s", s.entry, f ? "dat" : "alr");
-                    g_mapFiles[s.entry][f].name = g_mapFileNames[s.entry][f];
-                }
+            for (int f = 0; f < 2; ++f)
+            {
+                sprintf_s(g_mapFileNames[f], "st%02d.%s", kCustomEntry, f ? "dat" : "alr");
+                g_mapFiles[f].name = g_mapFileNames[f];
+            }
         }
 
         // A live change (mods::ApplyLive): applied on the game's thread, before anything uses the slots.
@@ -4283,8 +4403,7 @@ namespace pdnet::gamepatches
 
         void MapSlots()
         {
-            memset(g_mapRowSlot, -1, sizeof(g_mapRowSlot));
-            if (!GetModuleHandleW(L"pd_loader_core.dll")) return; // no PDPL: the game has its own stage list
+            for (auto& r : g_mapRowSlot) r = -1;
             LoadMapSlots();
             if (g_mapSlots.empty() && !mods::LiveAvailable()) return; // (live: maps can come later, so the hooks go in now)
             int count = *reinterpret_cast<int32_t*>(At(0x14050a5d0));
@@ -4301,7 +4420,7 @@ namespace pdnet::gamepatches
             std::vector<uint8_t> start = { 0x48, 0x89, 0x5C, 0x24, 0x08, 0x8B, 0x42, 0x08 };
             g_queueMapFile = reinterpret_cast<QueueMapFileFn>(InlineHookBytes(0x14021ab70, start, start, reinterpret_cast<void*>(&HookedQueueMapFile), L"map load files"));
             hooks = hooks && g_queueMapFile;
-            Log(L"gamepatch: map picker: %zu new map(s) from map-slots.txt, stage table has %d entries%s", g_mapSlots.size(), count, hooks ? L"" : L" - NOT all hooks in");
+            Log(L"gamepatch: map picker: %zu map(s) from map-slots.txt (all in stage entry %d, read when picked), stage table has %d entries%s", g_mapSlots.size(), kCustomEntry, count, hooks ? L"" : L" - NOT all hooks in");
             EnsureStageEntries(L"start-up");
         }
 
@@ -4648,7 +4767,8 @@ namespace pdnet::gamepatches
         void ApplyFilmVariants(const film::Info& f, int (&characters)[2]); // (below, with the variants)
         int g_filmCharacterOverride[4] = { -1, -1, -1, -1 }; // slots 2-3 of a film: the character to use instead of the film's
         void EnsureStageEntries(const wchar_t* when); bool MapSlotInTable(int entry); // (below, with the map slots)
-        // A film on a map mod's stage: that mod's slot here (slot numbers differ between PCs); -1 when it isn't here.
+        // A film on a map mod's stage: entry 30 with that mod as the active map (HookedQueueMapFile loads it; no lobby in
+        // a film's battle, so this PC's active map is the one); -1 when the mod isn't here.
         // The slots' stage entries are put in the game's table first: on a fresh start nothing has yet (no match, no
         // map picker), so the battle read map 0 for the slot and the file loader crashed on a blank name (Experimental 231).
         int FilmStageHere(const film::Info& f)
@@ -4657,7 +4777,12 @@ namespace pdnet::gamepatches
             EnsureStageEntries(L"film");
             int stage = -1;
             std::string mod = film::MapMod(f); // saved, or from the film's capsule spots
-            for (const MapSlot& s : g_mapSlots) if (!mod.empty() && s.mod == mod) stage = s.entry;
+            for (const MapSlot& s : g_mapSlots)
+                if (!mod.empty() && s.id == mod)
+                {
+                    SetActiveMap(s);
+                    stage = s.entry;
+                }
             return stage >= 0 && MapSlotInTable(stage) ? stage : -1;
         }
 
@@ -5804,11 +5929,22 @@ namespace pdnet::gamepatches
                 Log(L"mods menu: %S's preview not drawn (%s)", m->id.c_str(), g_mapPreviewSprite < 0 ? L"no preview sprite in MNET" : L"MNET not loaded here");
             if (rect)
             {
-                float scale = static_cast<float>(w - 2 * pad) / 254.0f;
-                if (SetSpriteRect(rect, static_cast<int16_t>(strip->second / 9 * 256), static_cast<int16_t>(strip->second % 9 * 114), 254, 112))
+                // A quarter strip (pdlaunch keeps the sheet 512 wide: Mods list previews are 127 x 56, four to a strip).
+                auto q = g_modPreviewQuarter.find(m->id);
+                int quarter = q != g_modPreviewQuarter.end() ? q->second : -1;
+                int16_t sx = static_cast<int16_t>(strip->second / 9 * 256), sy = static_cast<int16_t>(strip->second % 9 * 114), sw = 254, sh = 112;
+                if (quarter >= 0 && quarter < 4)
+                {
+                    sx = static_cast<int16_t>(sx + quarter % 2 * 128);
+                    sy = static_cast<int16_t>(sy + quarter / 2 * 56);
+                    sw = 127;
+                    sh = 56;
+                }
+                float scale = static_cast<float>(w - 2 * pad) / sw;
+                if (SetSpriteRect(rect, sx, sy, sw, sh))
                 {
                     DrawHandle(handles[g_mapPreviewSprite], x + pad, top, scale, 0xffffffff);
-                    top += static_cast<int>(112 * scale) + 8;
+                    top += static_cast<int>(sh * scale) + 8;
                 }
             }
             // The lines, wrapped to the panel (about 8 px a letter), as many as fit.
@@ -6644,6 +6780,21 @@ namespace pdnet::gamepatches
             return ok;
         }
 
+        bool WriteWholeFile(const std::wstring& path, const std::string& bytes)
+        {
+            HANDLE file = g_createFile2(path.c_str(), GENERIC_WRITE, 0, CREATE_ALWAYS, nullptr);
+            if (file == INVALID_HANDLE_VALUE) return false;
+            bool ok = true;
+            for (size_t at = 0; ok && at < bytes.size();)
+            {
+                DWORD n = static_cast<DWORD>((std::min<size_t>)(bytes.size() - at, 1u << 30)), written = 0;
+                ok = WriteFile(file, bytes.data() + at, n, &written, nullptr) && written == n;
+                at += n;
+            }
+            CloseHandle(file);
+            return ok;
+        }
+
         // The character select portraits into `in` (the game's MNet.alr). Returns the number of sprites added, or -1 (`in`
         // left as it is; `why` says what didn't match).
         int AddPortraits(std::vector<uint8_t>& in, const char*& why)
@@ -7197,6 +7348,7 @@ namespace pdnet::gamepatches
         // on for their slots (and builds their files in the background).
         std::mutex g_shareLock;
         std::string g_myVariant, g_variantLobby;
+        std::string CurrentGameLobby() { std::lock_guard guard(g_shareLock); return g_variantLobby; }
         std::map<std::string, std::string> g_memberVariant; // EOS user id -> PD_VARIANT last applied
         std::map<std::string, int> g_memberSlot;            // EOS user id -> the slot their variant was applied to
         // Toaf's test (2026-11-21): when this PC joined, its own slot still read 0 (the game sets it later) and Nui's
@@ -7486,6 +7638,20 @@ namespace pdnet::gamepatches
                 std::wstring built = VariantFile(name);
                 if (!built.empty()) return g_createFile2(built.c_str(), access, share, disposition, params);
             }
+            // The custom map's files (stage entry 30, PrepareCustomMap): Map\st30.alr / .dat opened as the picked map's.
+            if (n > 13 && (access & GENERIC_READ) && !(access & GENERIC_WRITE) && (name[n - 13] == L'/' || name[n - 13] == L'\\') &&
+                _wcsnicmp(name + n - 12, L"map", 3) == 0 && (name[n - 9] == L'\\' || name[n - 9] == L'/') && _wcsnicmp(name + n - 8, L"st30.", 5) == 0)
+            {
+                int f = _wcsicmp(name + n - 3, L"alr") == 0 ? 0 : _wcsicmp(name + n - 3, L"dat") == 0 ? 1 : -1;
+                if (f >= 0 && !g_customFiles[f].empty())
+                {
+                    std::wstring path = g_customFiles[f];
+                    if (path == L"st02") { path = name; path.replace(path.size() - 8, 4, L"st02"); } // the stand-in
+                    static std::atomic<int> told{ 0 };
+                    if (told++ < 8) Log(L"gamepatch: map load: %s -> %s", name, path.c_str());
+                    return g_createFile2(path.c_str(), access, share, disposition, params);
+                }
+            }
             if (n > 16 && _wcsicmp(name + n - 15, L"menu\\FDLogo.alr") == 0 && (name[n - 16] == L'/' || name[n - 16] == L'\\')) // "Assets/Data/menu\FDLogo.alr"
             {
                 static std::once_flag once;
@@ -7581,6 +7747,33 @@ namespace pdnet::gamepatches
             else Log(L"gamepatch: MeldRelease_UWP.dll not loaded yet - its file opens not hooked");
             return true;
         }
+    }
+
+    std::string ActiveMapId()
+    {
+        std::lock_guard guard(g_activeMapLock);
+        return g_activeMapId;
+    }
+
+    std::vector<std::string> MapModIds()
+    {
+        std::vector<std::string> ids;
+        for (const MapSlot& s : g_mapSlots) ids.push_back(s.id);
+        return ids;
+    }
+
+    bool MapDatBytes(const std::string& id, std::string& out)
+    {
+        for (const MapSlot& s : g_mapSlots)
+        {
+            if (s.id != id) continue;
+            std::wstring files[2];
+            std::vector<uint8_t> d;
+            if (!PrepareMapFiles(s, files) || !ReadWholeFile(files[1], d, size_t(1) << 28)) return false;
+            out.assign(d.begin(), d.end());
+            return true;
+        }
+        return false;
     }
 
     namespace
