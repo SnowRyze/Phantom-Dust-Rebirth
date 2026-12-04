@@ -86,6 +86,10 @@ namespace pdnet::gamepatches
     // Custom maps (all in stage entry 30, read when picked): the mod id of the map entry 30 is now (a film's snapshot), and
     // a map mod's .dat bytes (older films without the mod id: their capsule spots are matched against each map's).
     std::string ActiveMapId();
+    std::string ActiveMapName();
+    // A game lobby update (xsapi/mpsd.cpp): its PD_MAP / PD_MAPNAME, the custom map the host picked. Its name goes on the
+    // lobby screen and its files are made ready in the background, so the match load doesn't wait for them.
+    void LobbyMap(const std::string& id, const std::string& name);
     std::vector<std::string> MapModIds();
     bool MapDatBytes(const std::string& id, std::string& out);
 

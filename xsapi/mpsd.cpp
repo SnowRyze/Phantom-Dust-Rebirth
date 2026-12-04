@@ -24,7 +24,7 @@ namespace pdnet::mpsd
     {
         constexpr const char* kVersion = "1";
         // Session-level attributes a non-owner may ask the owner to change (identity and numbering stay the owner's).
-        const std::set<std::string> kNotRequestable = { "PD_VERSION", "PD_SCID", "PD_TEMPLATE", "PD_NAME", "PD_CORR", "PD_MIDS", "PD_MIDS#", "PD_NEXTMID" };
+        const std::set<std::string> kNotRequestable = { "PD_VERSION", "PD_SCID", "PD_TEMPLATE", "PD_NAME", "PD_CORR", "PD_MIDS", "PD_MIDS#", "PD_NEXTMID", "PD_MAP", "PD_MAPNAME" };
 
         std::string U8(const std::wstring& s) { return winrt::to_string(s); }
         std::wstring U16(const std::string& s) { return std::wstring{ winrt::to_hstring(s) }; }
@@ -145,6 +145,13 @@ namespace pdnet::mpsd
             if (d.search) lobbies::Split(a, "PD_SEARCH", SearchJson(*d.search));
             if (d.rated >= 0) a["PD_RATED"] = std::to_string(d.rated);
             if (!d.mods.empty()) lobbies::Split(a, "PD_MODS", d.mods);
+            // The custom map picked here (gamepatches: entry 30, read when picked). Not requestable: only the owner's counts,
+            // and without it here the next sync would take the picker's PD_MAP off again.
+            if (std::string map = gamepatches::ActiveMapId(); !map.empty())
+            {
+                a["PD_MAP"] = map;
+                a["PD_MAPNAME"] = gamepatches::ActiveMapName();
+            }
             json::JsonObject mids;
             for (auto& m : d.members)
                 if (!m.reservation && m.memberId) mids.Insert(m.xuid, json::JsonValue::CreateNumberValue(m.memberId));
@@ -175,7 +182,9 @@ namespace pdnet::mpsd
         void ApplyHostRules(const lobbies::Lobby& l)
         {
             std::string host = Attr(l.attributes, "PD_HOST");
-            if (!l.joined || host.empty()) return;
+            if (!l.joined) return;
+            gamepatches::LobbyMap(Attr(l.attributes, "PD_MAP"), Attr(l.attributes, "PD_MAPNAME")); // the host's custom map
+            if (host.empty()) return;
             std::vector<gamepatches::LobbyVariant> variants; // the Advanced list's picks (every member's PD_VARIANT)
             for (auto& m : l.members) variants.push_back({ m.userId, Attr(m.attributes, "PD_NAME"), Attr(m.attributes, "PD_VARIANT") });
             gamepatches::LobbyVariants(l.id, variants);
