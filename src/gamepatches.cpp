@@ -4137,8 +4137,10 @@ namespace pdnet::gamepatches
         // The map's .alr / .dat as files the game can open: its own files (archives pdnet can't read: pdlaunch unpacked
         // them), else read out of the mod's zip into map-cache\<id>.alr / .dat (kept while the zip is the same: its
         // size and time in <id>.src). False if they can't be had.
+        std::mutex g_prepareLock; // one map read out of its zip at a time (the lobby's background read and the match load)
         bool PrepareMapFiles(const MapSlot& m, std::wstring out[2])
         {
+            std::lock_guard prepare(g_prepareLock);
             if (m.archive.empty())
             {
                 out[0] = FromUtf8(m.alr), out[1] = FromUtf8(m.dat);
@@ -4188,6 +4190,26 @@ namespace pdnet::gamepatches
 
         bool IsMapSlot(int entry) { return entry == kCustomEntry && !g_mapSlots.empty() && MapSlotInTable(entry); }
 
+        // The map picked in the lobby, read out of its zip now (map-cache) on a background thread: at the match load
+        // PrepareMapFiles finds the files ready (its .src stamp) and the match starts without the wait.
+        void PreloadMap(const MapSlot& m, const char* why)
+        {
+            MapSlot copy = m;
+            std::thread([copy, why]
+            {
+                ULONGLONG start = GetTickCount64();
+                std::wstring files[2];
+                bool ok = PrepareMapFiles(copy, files);
+                Log(L"gamepatch: map preload: %S (%S) %s, %llu ms", copy.id.c_str(), why, ok ? L"ready" : L"FAILED", GetTickCount64() - start);
+            }).detach();
+        }
+
+        // The lobby's map name (PD_MAPNAME) for a map this PC doesn't have (yet): the lobby screen shows it instead of
+        // "Modded map".
+        std::mutex g_lobbyMapLock;
+        std::string g_lobbyMapId;
+        char g_lobbyMapName[48] = {};
+
         // The slot under the map picker's cursor (index into g_mapSlots), or -1.
         int CursorMapSlot()
         {
@@ -4229,7 +4251,8 @@ namespace pdnet::gamepatches
             if (args && args[0] >= 0x33 && args[0] <= 0x35)
             {
                 int entry = static_cast<int32_t>(args[1]);
-                if (entry >= 30 && (entry >= *reinterpret_cast<int32_t*>(At(0x14050a5d0)) || entry >= 65 || !IsMapSlot(entry))) return reinterpret_cast<int64_t>("Modded map");
+                if (entry >= 30 && (entry >= *reinterpret_cast<int32_t*>(At(0x14050a5d0)) || entry >= 65 || !IsMapSlot(entry)))
+                    return reinterpret_cast<int64_t>(entry == kCustomEntry && g_lobbyMapName[0] ? g_lobbyMapName : "Modded map");
             }            return g_stageQuery(args);
         }
 
@@ -4276,13 +4299,15 @@ namespace pdnet::gamepatches
                 SetActiveMap(m);
                 int32_t a[8] = { kCustomEntry };
                 Log(L"gamepatch: map picker: %S (\"%S\") picked - stage %d", m.id.c_str(), m.name.c_str(), kCustomEntry);
-                // Online: the other PCs read which map from the lobby (HookedQueueMapFile); only the owner's write counts.
+                PreloadMap(m, "picked");
+                // Online: the other PCs read which map from the lobby (LobbyMap, HookedQueueMapFile); only the owner's write
+                // counts. xsapi/mpsd.cpp keeps it there (its session attributes carry ActiveMapId / ActiveMapName).
                 if (std::string lobby = CurrentGameLobby(); !lobby.empty())
                 {
-                    std::string id = m.id;
-                    std::thread([lobby, id]
+                    std::string id = m.id, name = m.name;
+                    std::thread([lobby, id, name]
                     {
-                        bool ok = lobbies::Update(lobby, lobbies::Changes{ { { "PD_MAP", id } }, {} }, lobbies::Changes{});
+                        bool ok = lobbies::Update(lobby, lobbies::Changes{ { { "PD_MAP", id }, { "PD_MAPNAME", name } }, {} }, lobbies::Changes{});
                         Log(L"gamepatch: map picker: PD_MAP '%S' to lobby %S - %s", id.c_str(), lobby.c_str(), ok ? L"ok" : L"FAILED (not the owner?)");
                     }).detach();
                 }
@@ -4405,6 +4430,18 @@ namespace pdnet::gamepatches
             }
             EnsureStageEntries(L"live change");
             Log(L"gamepatch: map picker: %zu new map(s) after the live change", g_mapSlots.size());
+            // The lobby's map may have just come (mod sync): made the active map and read out of its zip now.
+            std::string lobbyMap;
+            {
+                std::lock_guard guard(g_lobbyMapLock);
+                lobbyMap = g_lobbyMapId;
+            }
+            for (const MapSlot& s : g_mapSlots)
+                if (!lobbyMap.empty() && s.id == lobbyMap)
+                {
+                    SetActiveMap(s);
+                    PreloadMap(s, "the lobby's, just synced");
+                }
         }
 
         void MapSlots()
@@ -7759,6 +7796,33 @@ namespace pdnet::gamepatches
     {
         std::lock_guard guard(g_activeMapLock);
         return g_activeMapId;
+    }
+
+    std::string ActiveMapName()
+    {
+        std::string id = ActiveMapId();
+        for (const MapSlot& s : g_mapSlots) if (s.id == id) return s.name;
+        return {};
+    }
+
+    void LobbyMap(const std::string& id, const std::string& name)
+    {
+        {
+            std::lock_guard guard(g_lobbyMapLock);
+            if (id == g_lobbyMapId) return;
+            g_lobbyMapId = id;
+            sprintf_s(g_lobbyMapName, "%s", (name.empty() ? id : name).substr(0, 47).c_str());
+        }
+        if (id.empty()) return;
+        for (const MapSlot& s : g_mapSlots)
+            if (s.id == id)
+            {
+                Log(L"gamepatch: lobby map: %S (\"%S\") - this PC has it", id.c_str(), s.name.c_str());
+                if (ActiveMapId() != id) SetActiveMap(s);
+                PreloadMap(s, "the lobby's");
+                return;
+            }
+        Log(L"gamepatch: lobby map: %S (\"%S\") - not on here (yet)", id.c_str(), name.c_str());
     }
 
     std::vector<std::string> MapModIds()
