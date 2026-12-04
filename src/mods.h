@@ -62,7 +62,7 @@ namespace pdnet::mods
     void ListOpened();
     bool ListJustOpened();
 
-    // A new map slot's mod (map-slots.txt: "slot <entry> <preview> <mod id> <name>"); empty when the entry isn't one.
+    // A map slot's mod (map-slots.txt: old "slot <entry> <preview> <mod id> <name>"; entry 30: the custom map in it now).
     std::string MapSlotMod(int entry);
     // Every new map slot here: (entry, mod id).
     std::vector<std::pair<int, std::string>> MapSlots();

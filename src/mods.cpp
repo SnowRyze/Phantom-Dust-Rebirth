@@ -284,7 +284,7 @@ namespace pdnet::mods
             auto f = Fields(line, '\t');
             if (f[0] == "slot" && f.size() > 3 && atoi(f[1].c_str()) == entry) return f[3];
         }
-        return {};
+        return entry == 30 ? gamepatches::ActiveMapId() : std::string(); // the custom map entry (map-slots.txt "map" lines)
     }
 
     std::vector<std::pair<int, std::string>> MapSlots()
@@ -297,6 +297,7 @@ namespace pdnet::mods
             if (!line.empty() && line.back() == '\r') line.pop_back();
             auto f = Fields(line, '\t');
             if (f[0] == "slot" && f.size() > 3) out.emplace_back(atoi(f[1].c_str()), f[3]);
+            else if (f[0] == "map" && f.size() > 2) out.emplace_back(30, f[2]); // a custom map, read when picked (entry 30)
         }
         return out;
     }
