@@ -7,7 +7,7 @@
 #   plugin  only for mods with DLLs under plugins/, after someone has read their source
 #   release=, file=, sha256=  the newest release's tag, download and sha256: filled in every 5 minutes by the repo's
 #           "Mod catalog releases" GitHub Action (and by this app), so games download without GitHub lookups of their own
-map-aquarium     eradication0/phantom-dust-map-aquarium  release=0.15 file=https://github.com/eradication0/phantom-dust-map-aquarium/releases/download/0.15/Aquarium.0.15.zip sha256=04b3b832ba0e70518f6d76a0a71d203a90e6946b2a00e271721a4af922895844
+map-aquarium     eradication0/phantom-dust-map-aquarium  release=b0.3 file=https://github.com/eradication0/phantom-dust-map-aquarium/releases/download/b0.3/Aquarium.b0.3.zip sha256=96b9ca4fcf17e231558b1873dd7a3761fe671206f986828964f88fe86e3b4e6e
 map-construct    Slowpooch/PhantomDustConstructMap  release=0.8.7 file=https://github.com/Slowpooch/PhantomDustConstructMap/releases/download/0.8.7/Construct.0.8.7.zip sha256=4ccd68729d085c9119d9c9a5f2e16cf06df00b74119d5f9dd0e3e2e0762edf03
 map-ascension    eat872338/phantom-dust-map-ascension  release=0.4 file=https://github.com/eat872338/phantom-dust-map-ascension/releases/download/0.4/Ascension.0.4.zip sha256=81cf89add7ed937bced96bc1ef7e84f27469c47a4b43ca80123d937c3d8053fd
 ashes2dust       toafster/phantomdust-ashes2dust  release=v2.1.10 file=https://github.com/toafster/phantomdust-ashes2dust/releases/download/v2.1.10/Ashes2Dust-v2.1.10.zip sha256=8f27e048dd0dc6ee436f09185e99924e5accc39db07fde867c5e9a2e2cc1d13c
