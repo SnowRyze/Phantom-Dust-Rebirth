@@ -3960,6 +3960,33 @@ namespace pdnet::gamepatches
             for (int i = 0; i < 4; ++i) { pressed[i] = now[i] && !held[i]; held[i] = now[i]; }
             auto sound = [](int64_t which) { int64_t s[2] = { which, 0 }; reinterpret_cast<InputFn>(At(0x140261750))(s); };
             if (!now[1]) eatB = false;
+            // Holding left / right keeps changing a number (the user, 2026-12-08): the script changes it once per press
+            // (HookedOptionChanged); after 0.4 s held, it steps again every 0.08 s. On / Off rows and the pages' own rows
+            // (Environments, Rulesets) don't repeat.
+            if (g_envPage < 0 && !g_rulesetsPage && g_matchMine)
+            {
+                static int heldDirection = 0;
+                static ULONGLONG heldSince = 0, lastStep = 0;
+                float lx, ly, rx, ry;
+                bool stick = PadSticks(lx, ly, rx, ry);
+                bool left = AnyPadHolds(0x100) || (haveKeys && (keys[VK_LEFT] || keys['A'])) || (stick && lx < -0.5f);
+                bool right = AnyPadHolds(0x200) || (haveKeys && (keys[VK_RIGHT] || keys['D'])) || (stick && lx > 0.5f);
+                int direction = left == right ? 0 : left ? -1 : 1;
+                ULONGLONG tick = GetTickCount64();
+                if (direction != heldDirection) { heldDirection = direction; heldSince = lastStep = tick; }
+                else if (direction && tick - heldSince >= 400 && tick - lastStep >= 80)
+                {
+                    lastStep = tick;
+                    int row = ListCursorRow(CustomRowCount());
+                    bool number = g_statsPage ? row >= 0 && row < kStatRows
+                                              : row >= 0 && row <= 3 || (g_customEnv && (row == kEnvCountRow || row == kEnvTimeRow));
+                    if (number)
+                    {
+                        sound(37);
+                        ChangeCustom(row, direction);
+                    }
+                }
+            }
             if (g_rulesetsPage)
             {
                 bool justTyped = GetTickCount64() - g_typingEndedAt < 400;
