@@ -1923,31 +1923,35 @@ namespace pdnet::gamepatches
             picker(self, typeStep, ruleStep, other1, other2);
         }
 
-        // ---- Capture the Capsule in battle, step 2: each team's capsule on the field (test) ----
-        // The stages have no capsule points, so each team's comes from the layout's own data (the same on every PC): the
-        // CP00 entry of each player (FUN_14012a650(_, slot, orb) -> its orb point; the spawn is 0x14 before orb 0). A
-        // team's direction is from the middle of all spawns towards the middle of its orb points; the two capsules go on
-        // opposite sides of the middle along the line between the teams (the user: opposite sides of the map), as far out
-        // as the farthest spawn (90 %), dropped onto the ground (FUN_140164330: top's height, out, top, bottom; nonzero on a hit), and
-        // pulled in where there is no ground. For now a team's capsule is shown by taking over one field orb (4 players x 3
-        // at 0x140585c88, 0x48 each: +8 x y z, +0x14 state 2 = on the field, +0x40 the drawn object) of its first player
-        // and holding it at the capsule point, after the game's own orb update (FUN_14014f320, called at 0x14012bdd0).
+        // ---- Capture the Capsule in battle: each team's own capsule on the field ----
+        // Two capsules of pdnet's own, next to the players' 4 x 3 field orbs (the user, 2026-12-08: separate capsules, not
+        // ones taken from a player; Experimental 249 moved a player's orb). The game draws an orb with a pdvkCapsule2 object
+        // that only points at its entry (object +0x68), so an object made by the game (FUN_14021b270: entry in rdx;
+        // FUN_14021b3d0 resets it) on an entry outside the game's table is seen but is nobody's: the pickup, the decks and
+        // CapsuleData only know the table. Entry: +0 slot (the local player's own orbs look different from the others'),
+        // +4 orb, +8 x y z, +0x14 state (2 on the field), +0x1c timer length, +0x20 skill (0: the Aura capsule), +0x40 object.
+        // Made in the orb update (FUN_14014f320, called at 0x14012bdd0), drawn after the game's orbs (FUN_14014f4e0, at
+        // 0x14012c3f7) and destroyed with them at the battle's end (FUN_14014f5a0, at 0x14012b880).
         struct Vec3 { float x, y, z; };
-        struct CapsulePoints { bool ready = false; Vec3 at[2]{}; int team[2] = { -1, -1 }; int orbOwner[2] = { -1, -1 }; };
+        struct OrbEntry
+        {
+            int32_t slot, orb;
+            Vec3 at;
+            int32_t state, timer, timerLength, skill, shown, main, driven, fixed, alpha[2];
+            float size;
+            uint8_t* object;
+        };
+        static_assert(sizeof(OrbEntry) == 0x48 && offsetof(OrbEntry, state) == 0x14 && offsetof(OrbEntry, skill) == 0x20 && offsetof(OrbEntry, object) == 0x40);
+        struct CapsulePoints { bool ready = false; Vec3 at[2]{}; int team[2] = { -1, -1 }; int first[2] = { -1, -1 }; };
         CapsulePoints g_capsules;
+        OrbEntry g_capsuleOrbs[2]{};
         ULONGLONG g_capsuleSeen = 0;
 
         bool CapsuleBattle()
         {
             auto read = [](uint64_t a) { return *reinterpret_cast<volatile int32_t*>(At(a)); };
             int mode = read(0x1404bc9d4);
-            return (mode == 4 || mode == 5) && read(0x1404bc5dc) == 10 && read(0x1405277b4) == 1;
-        }
-
-        Vec3 OrbPoint(int slot, int orb)
-        {
-            auto point = reinterpret_cast<uint8_t* (*)(int64_t, int, int)>(At(0x14012a650))(0, slot, orb);
-            return *reinterpret_cast<Vec3*>(point);
+            return (mode == 4 || mode == 5) && rulesets::Capsule(read(0x1405277b4), read(0x1404bc5dc));
         }
 
         bool Ground(const Vec3& at, Vec3& out)
@@ -1958,56 +1962,93 @@ namespace pdnet::gamepatches
             return static_cast<int32_t>(cast(top.y, &out, &top, &bottom)) != 0;
         }
 
+        float Apart(const Vec3& a, const Vec3& b) { return sqrtf((a.x - b.x) * (a.x - b.x) + (a.z - b.z) * (a.z - b.z)); }
+
+        // The stages have no capsule points, so they come from the layout's CP00 entries (the same on every PC), one per
+        // player by its spawn number (object +0x18, not the match slot): the spawn, and 3 orb points from +0x14. The two
+        // capsules go straight across the spawns' middle from each other, on the line between the teams or turned a little
+        // off it: the farthest out that has ground on both sides and is clear of every spawn and orb point.
         void FindCapsulePoints()
         {
             CapsulePoints c;
             Vec3 middle{}, teamMiddle[2]{};
-            int spawns = 0, teamOrbs[2] = {};
-            float farthest = 0;
-            std::vector<Vec3> spawnAt;
+            int teamPlayers[2] = {};
+            std::vector<Vec3> spawns, orbs;
             for (int slot = 0; slot < 4; ++slot)
             {
                 uint8_t* player = *reinterpret_cast<uint8_t**>(At(0x1404bc9d8) + slot * 8);
-                if (!player) continue;
-                int team = *reinterpret_cast<int32_t*>(player + 0x1c);
-                int t = c.team[0] == team ? 0 : c.team[1] == team ? 1 : c.team[0] < 0 ? 0 : c.team[1] < 0 ? 1 : -1;
+                if (!player || *reinterpret_cast<int32_t*>(player + 0x10) != 0) continue;
+                int team = *reinterpret_cast<int32_t*>(player + 0x1c), number = *reinterpret_cast<int32_t*>(player + 0x18);
+                int t = c.team[0] == team ? 0 : c.team[1] == team ? 1 : c.first[0] < 0 ? 0 : c.first[1] < 0 ? 1 : -1;
                 if (t < 0) continue;
-                if (c.team[t] < 0) { c.team[t] = team; c.orbOwner[t] = slot; }
-                uint8_t* orb0 = reinterpret_cast<uint8_t* (*)(int64_t, int, int)>(At(0x14012a650))(0, slot, 0);
-                Vec3 spawn = *reinterpret_cast<Vec3*>(orb0 - 0x14); // the CP00 entry's spawn point
-                spawnAt.push_back(spawn);
+                if (c.first[t] < 0) { c.team[t] = team; c.first[t] = slot; }
+                uint8_t* entry = reinterpret_cast<uint8_t* (*)(int64_t, int)>(At(0x14012a5e0))(0, number);
+                if (reinterpret_cast<uintptr_t>(entry) < 0x10000) return; // the layout isn't loaded
+                Vec3 spawn = *reinterpret_cast<Vec3*>(entry);
+                spawns.push_back(spawn);
+                for (int orb = 0; orb < 3; ++orb) orbs.push_back(reinterpret_cast<Vec3*>(entry + 0x14)[orb]);
                 middle.x += spawn.x; middle.y += spawn.y; middle.z += spawn.z;
-                ++spawns;
-                for (int orb = 0; orb < 3; ++orb)
-                {
-                    Vec3 p = OrbPoint(slot, orb);
-                    teamMiddle[t].x += p.x; teamMiddle[t].y += p.y; teamMiddle[t].z += p.z;
-                    ++teamOrbs[t];
-                }
+                teamMiddle[t].x += spawn.x; teamMiddle[t].y += spawn.y; teamMiddle[t].z += spawn.z;
+                ++teamPlayers[t];
             }
-            if (spawns < 2 || c.team[1] < 0) return; // two teams needed
-            middle = { middle.x / spawns, middle.y / spawns, middle.z / spawns };
-            for (int t = 0; t < 2; ++t) teamMiddle[t] = { teamMiddle[t].x / teamOrbs[t], teamMiddle[t].y / teamOrbs[t], teamMiddle[t].z / teamOrbs[t] };
-            for (const Vec3& s : spawnAt) farthest = (std::max)(farthest, sqrtf((s.x - middle.x) * (s.x - middle.x) + (s.z - middle.z) * (s.z - middle.z)));
-            float dx = teamMiddle[0].x - teamMiddle[1].x, dz = teamMiddle[0].z - teamMiddle[1].z;
-            float length = sqrtf(dx * dx + dz * dz);
-            if (length < 1.0f) { dx = 1; dz = 0; length = 1; } // teams on top of each other: any line will do
-            dx /= length; dz /= length;
+            if (c.first[0] < 0 || c.first[1] < 0) return; // two teams needed
+            float n = static_cast<float>(spawns.size());
+            middle = { middle.x / n, middle.y / n, middle.z / n };
+            float farthest = 0;
             for (int t = 0; t < 2; ++t)
             {
-                float side = t == 0 ? 1.0f : -1.0f;
-                Vec3 found = teamMiddle[t];
-                for (float reach = 0.9f; reach > 0.05f; reach -= 0.1f) // pulled in until there is ground
-                {
-                    Vec3 at{ middle.x + side * dx * farthest * reach, middle.y, middle.z + side * dz * farthest * reach }, ground;
-                    if (Ground(at, ground)) { found = ground; break; }
-                }
-                c.at[t] = found;
+                float players = static_cast<float>(teamPlayers[t]);
+                teamMiddle[t] = { teamMiddle[t].x / players, teamMiddle[t].y / players, teamMiddle[t].z / players };
             }
-            c.ready = true;
+            for (const Vec3& s : spawns) farthest = (std::max)(farthest, Apart(s, middle));
+            float line = atan2f(teamMiddle[0].z - teamMiddle[1].z, teamMiddle[0].x - teamMiddle[1].x);
+            constexpr float kTurns[] = { 0, 20, -20, 40, -40, 60, -60 };
+            constexpr struct { float spawn, orb, height; } kClear[] = { { 80, 40, 60 }, { 50, 25, 120 }, { 25, 15, 1000 } };
+            float usedTurn = 0, usedReach = 0;
+            for (const auto& clear : kClear)
+            {
+                for (float turn : kTurns)
+                {
+                    for (int tenth = 11; tenth >= 5 && !c.ready; --tenth)
+                    {
+                        float angle = line + turn * 3.14159265f / 180.0f, reach = farthest * tenth / 10.0f;
+                        bool good = true;
+                        for (int t = 0; t < 2 && good; ++t)
+                        {
+                            float side = t == 0 ? reach : -reach;
+                            Vec3 at{ middle.x + cosf(angle) * side, teamMiddle[t].y, middle.z + sinf(angle) * side };
+                            good = Ground(at, c.at[t]) && fabsf(c.at[t].y - teamMiddle[t].y) <= clear.height;
+                            for (const Vec3& s : spawns) good = good && Apart(s, c.at[t]) >= clear.spawn;
+                            for (const Vec3& o : orbs) good = good && Apart(o, c.at[t]) >= clear.orb;
+                        }
+                        if (!good) continue;
+                        c.ready = true;
+                        usedTurn = turn;
+                        usedReach = reach;
+                    }
+                    if (c.ready) break;
+                }
+                if (c.ready) break;
+            }
+            static ULONGLONG told = 0;
+            if (!c.ready)
+            {
+                if (GetTickCount64() - told > 5000)
+                {
+                    told = GetTickCount64();
+                    Log(L"capsule: no two clear points across the middle (%.0f, %.0f, %.0f), spawns up to %.0f out - no capsules", middle.x, middle.y, middle.z, farthest);
+                }
+                return;
+            }
             g_capsules = c;
-            Log(L"capsule: team %d's capsule at (%.0f, %.0f, %.0f), team %d's at (%.0f, %.0f, %.0f); middle (%.0f, %.0f), reach %.0f; shown by orb 2 of slots %d / %d",
-                c.team[0], c.at[0].x, c.at[0].y, c.at[0].z, c.team[1], c.at[1].x, c.at[1].y, c.at[1].z, middle.x, middle.z, farthest, c.orbOwner[0], c.orbOwner[1]);
+            Log(L"capsule: team %d's at (%.0f, %.0f, %.0f), team %d's at (%.0f, %.0f, %.0f); spawns' middle (%.0f, %.0f, %.0f), up to %.0f out; capsules %.0f out, turned %.0f",
+                c.team[0], c.at[0].x, c.at[0].y, c.at[0].z, c.team[1], c.at[1].x, c.at[1].y, c.at[1].z, middle.x, middle.y, middle.z, farthest, usedReach, usedTurn);
+        }
+
+        // Still the object made for this entry (and not memory the game has since used for something else).
+        bool CapsuleObject(const OrbEntry& e)
+        {
+            return e.object && *reinterpret_cast<uint8_t**>(e.object) == At(0x14048cae8) && *reinterpret_cast<const OrbEntry**>(e.object + 0x68) == &e;
         }
 
         void HookedOrbUpdate()
@@ -2017,27 +2058,68 @@ namespace pdnet::gamepatches
             ULONGLONG now = GetTickCount64();
             if (now - g_capsuleSeen > 2000) g_capsules.ready = false; // a new match
             g_capsuleSeen = now;
-            if (!g_capsules.ready) FindCapsulePoints();
+            if (!g_capsules.ready)
+            {
+                static ULONGLONG tried = 0;
+                if (now - tried < 250) return;
+                tried = now;
+                FindCapsulePoints();
+            }
             if (!g_capsules.ready) return;
-            static ULONGLONG told = 0;
+            int local = *reinterpret_cast<volatile int32_t*>(At(0x1404bbe00));
+            uint8_t* me = local >= 0 && local < 4 ? *reinterpret_cast<uint8_t**>(At(0x1404bc9d8) + local * 8) : nullptr;
             for (int t = 0; t < 2; ++t)
             {
-                int slot = g_capsules.orbOwner[t];
-                if (slot < 0) continue;
-                uint8_t* orb = At(0x140585c88) + (slot * 3 + 2) * 0x48;
-                *reinterpret_cast<Vec3*>(orb + 8) = g_capsules.at[t];
-                if (now - told > 5000)
-                    Log(L"capsule: team %d's orb (slot %d orb 2): state %d, skill %d, object %p", g_capsules.team[t], slot,
-                        *reinterpret_cast<int32_t*>(orb + 0x14), *reinterpret_cast<int32_t*>(orb + 0x20), *reinterpret_cast<void**>(orb + 0x40));
+                OrbEntry& e = g_capsuleOrbs[t];
+                bool mine = me && *reinterpret_cast<int32_t*>(me + 0x1c) == g_capsules.team[t];
+                e.slot = mine ? local : g_capsules.first[t]; // drawn as this player's own, or as someone else's
+                e.at = g_capsules.at[t];
+                if (CapsuleObject(e)) continue;
+                e.orb = t;
+                e.state = 2;
+                e.timer = 0;
+                e.timerLength = 0x1a4;
+                e.skill = 0;
+                e.shown = e.alpha[0] = e.alpha[1] = 0xff;
+                e.size = 100.0f;
+                e.object = reinterpret_cast<uint8_t* (*)(int64_t, OrbEntry*)>(At(0x14021b270))(0, &e);
+                if (e.object) reinterpret_cast<void (*)(uint8_t*)>(At(0x14021b3d0))(e.object);
+                Log(L"capsule: team %d's capsule %s (%s team's)", g_capsules.team[t], e.object ? L"made" : L"NOT made", mine ? L"this player's" : L"the other");
             }
-            if (now - told > 5000) told = now;
+        }
+
+        void HookedOrbDraw()
+        {
+            reinterpret_cast<void (*)()>(At(0x14014f4e0))();
+            if (!g_capsules.ready || !CapsuleBattle()) return;
+            for (OrbEntry& e : g_capsuleOrbs)
+                if (CapsuleObject(e)) (*reinterpret_cast<void (***)(uint8_t*)>(e.object))[4](e.object);
+        }
+
+        void HookedOrbDestroy()
+        {
+            for (OrbEntry& e : g_capsuleOrbs)
+            {
+                if (CapsuleObject(e)) // as FUN_14014f5a0 does with each of its own
+                {
+                    if (uint8_t* effect = *reinterpret_cast<uint8_t**>(e.object + 0xd0)) reinterpret_cast<void (*)(uint8_t*)>(At(0x1401158b0))(effect);
+                    (*reinterpret_cast<void (***)(uint8_t*, int)>(e.object))[0](e.object, 1);
+                    Log(L"capsule: capsule %d removed with the battle's orbs", e.orb);
+                }
+                e.object = nullptr;
+            }
+            g_capsules.ready = false;
+            reinterpret_cast<void (*)()>(At(0x14014f5a0))();
         }
 
         void CapsuleGameType()
         {
             bool ok = HookCall(0x140213c75, 0x140183010, reinterpret_cast<void*>(&HookedTypePicker));
             Log(L"gamepatch: Capture the Capsule in the game type picker %s", ok ? L"ready" : L"NOT hooked");
-            ok = HookCall(0x14012bdd0, 0x14014f320, reinterpret_cast<void*>(&HookedOrbUpdate));
+            // The removal first: without it no capsule may be made.
+            ok = HookCall(0x14012b880, 0x14014f5a0, reinterpret_cast<void*>(&HookedOrbDestroy))
+                && HookCall(0x14012c3f7, 0x14014f4e0, reinterpret_cast<void*>(&HookedOrbDraw))
+                && HookCall(0x14012bdd0, 0x14014f320, reinterpret_cast<void*>(&HookedOrbUpdate));
             Log(L"gamepatch: Capture the Capsule's capsules on the field %s", ok ? L"hooked" : L"NOT hooked");
         }
 
@@ -3077,8 +3159,10 @@ namespace pdnet::gamepatches
         void HookedPlayerStatus(uint8_t* record, uint8_t* object, int main, int health, int aura, int sixth)
         {
             MatchSettings m = MatchSettingsInUse();
-            if (main == 1 && !TestBattle() && *reinterpret_cast<volatile int32_t*>(At(0x1404bc9d4)) >= 4 && m.Custom())
+            if (main == 1 && !TestBattle() && *reinterpret_cast<volatile int32_t*>(At(0x1404bc9d4)) >= 4 && (m.Custom() || CapsuleBattle()))
             {
+                // Capture the Capsule always: its rule is KO Battle's, which starts at 5 health (the user: 20, the Lobby
+                // Settings' default). A respawn refills to the same (FUN_140251f80 halves it only in other rules).
                 int slot = object ? *reinterpret_cast<int32_t*>(object + 0x14) : -1;
                 MatchSettings::Group g = m.For(slot);
                 Log(L"gamepatch: Custom Settings: player %d starts with health %d (was %d), Aura %d (was %d)%s", slot, g.health, health, g.aura, aura,
