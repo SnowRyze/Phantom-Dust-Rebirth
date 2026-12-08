@@ -1157,7 +1157,9 @@ namespace
     // by everyone behind it) while every update check takes one for each 100 releases: Nui's checks were refused at almost
     // every start (2026-12-07 to 12-09). github.com's own pages have no such limit: the repository's tags as git reads them
     // (one request, every tag), then the newest tag's release page, whose notes have the "sha256 pdnet-update-<N>.zip <hex>"
-    // line. A tag without that line (its release isn't out yet) is passed over for the one before it.
+    // line. A tag without that line (its release isn't out yet) is passed over for the one before it. Every check goes this
+    // way (the user, 2026-12-09); the API is only asked when this fails: a page that couldn't be read fails it, so an older
+    // release is never taken for the newest.
     bool NewestFromWebsite(const std::wstring& repo, const std::string& tagStart, const std::string& assetStart, int& build, std::string& url, std::string& sha)
     {
         std::string refs;
@@ -1181,7 +1183,12 @@ namespace
         {
             const std::string& tag = tags[i].second;
             std::string page;
-            if (!HttpsGet(L"github.com", L"/" + repo + L"/releases/tag/" + std::wstring(tag.begin(), tag.end()), page, 4000)) continue;
+            DWORD answer = 0;
+            if (!HttpsGet(L"github.com", L"/" + repo + L"/releases/tag/" + std::wstring(tag.begin(), tag.end()), page, 4000, &answer))
+            {
+                if (answer == 404) continue;
+                return false;
+            }
             const std::string line = "sha256 " + assetStart;
             size_t at = page.find(line);
             if (at == std::string::npos) continue;
@@ -1238,26 +1245,27 @@ namespace
         }
 
         std::wstring repo = Setting(L"update_repo", L"SnowRyze/Phantom-Dust-Rebirth");
-        // 100 to a page, every page (5 at most), for every channel: GitHub orders releases by their commit's date, not by
-        // build, so the newest build can be anywhere. Experimental 227, built on a PC whose clock was 3 days behind, sorted
-        // below 100 older releases, and Experimental kits (which read only the first page) never saw it (the user,
-        // 2026-12-02). Earlier, with 30 a page, stable-10 had dropped off the list the same way.
-        std::string json;
         int siteBuild = 0;
-        std::string siteUrl, siteSha; // from the website, when the API didn't give every page
-        for (int page = 1; page <= 5; ++page)
+        std::string siteUrl, siteSha;
+        const bool site = NewestFromWebsite(repo, tagPrefix.substr(10), assetMarker.substr(1), siteBuild, siteUrl, siteSha);
+        // The API, only when the website couldn't be read. 100 to a page, every page (5 at most), for every channel: GitHub
+        // orders releases by their commit's date, not by build, so the newest build can be anywhere. Experimental 227, built
+        // on a PC whose clock was 3 days behind, sorted below 100 older releases, and Experimental kits (which read only the
+        // first page) never saw it (the user, 2026-12-02). Earlier, with 30 a page, stable-10 had dropped off the list the
+        // same way.
+        std::string json;
+        for (int page = 1; !site && page <= 5; ++page)
         {
             std::string more;
             DWORD answer = 0;
             if (!HttpsGet(L"api.github.com", L"/repos/" + repo + L"/releases?per_page=100&page=" + std::to_wstring(page), more, 4000, &answer))
             {
-                std::wstring why = answer == 403 || answer == 429 ? L"refused the lookup (" + std::to_wstring(answer) + L", most likely its 60 an hour for this internet address)"
-                                 : answer ? L"answered " + std::to_wstring(answer) : std::wstring(L"not reached");
-                bool site = NewestFromWebsite(repo, tagPrefix.substr(10), assetMarker.substr(1), siteBuild, siteUrl, siteSha);
-                Log(L"update: GitHub's API %s - %s", why.c_str(), site ? L"read from its website instead" : page > 1 ? L"going by the releases read so far" : L"its website neither: not checked");
-                if (!site && page == 1) return;
-                break; // what was read so far still counts
+                if (page > 1) break; // what was read so far still counts
+                if (answer) Log(L"update: GitHub's website couldn't be read and its API answered %lu%s - not checked", answer, answer == 403 || answer == 429 ? L" (its hourly limit, most likely)" : L"");
+                else Log(L"update: GitHub not reached - not checked");
+                return;
             }
+            if (page == 1) Log(L"update: GitHub's website couldn't be read - asking its API");
             json += more;
             if (more.find("\"tag_name\"") == std::string::npos) break; // past the last release
         }
@@ -1285,8 +1293,7 @@ namespace
             int build = atoi(url.c_str() + name + assetMarker.size());
             if (build > best) { best = build; bestUrl = url; bestAt = q2; }
         }
-        const bool fromSite = siteBuild > best;
-        if (fromSite) { best = siteBuild; bestUrl = siteUrl; }
+        if (site) { best = siteBuild; bestUrl = siteUrl; }
         // A kit of another kind than its channel (Options > Updates was switched) goes to that channel's newest build, even
         // when its build number is lower or the same: then it is that kind, with its label (the user, 2026-11-07, after
         // Public 1 switched to experimental stayed "Public 1": Experimental 133 is the same build).
@@ -1305,7 +1312,7 @@ namespace
         std::string asset = assetMarker.substr(1) + std::to_string(best) + ".zip";
         // From the same release: a Stable's asset has the same name as its Experimental's, with another kit-version.txt.
         size_t s = json.find("sha256 " + asset + " ", bestAt);
-        std::string expected = fromSite ? siteSha : s == std::string::npos ? std::string() : json.substr(s + 8 + asset.size(), 64);
+        std::string expected = site ? siteSha : s == std::string::npos ? std::string() : json.substr(s + 8 + asset.size(), 64);
         if (expected.size() != 64)
         {
             Log(L"update: build %d has no sha256 line for %S - not installed", best, asset.c_str());
