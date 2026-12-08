@@ -34,11 +34,14 @@ namespace pdnet::gamepatches
         int debris = -1; // debris damage: -1 base (by piece size), -2 none (no hit), 0 none (knockdown), 1..10 every piece
         bool nametags = true, lockOn = true;
         bool idleTimer = true; // the game's inactivity timer: after a while without action the match clock drops to 30 s
+        // Base stats: added to every player's own in the match, unseen (the HUD shows only skills' changes). In the game's
+        // attribute order: damage, speed %, homing %, Aura recovery %.
+        int stat[4] = { 0, 0, 0, 0 };
         // Special Environment lobbies: the environments left out of the game's pool (bit N = entry N of gsdata's list at
         // +0x33114, as the Lobby Settings' Environments page shows them). Not part of Custom(): that rule is never rated.
         uint32_t envOff = 0;
         int envCount = 0, envSeconds = 30; // how many of them a match uses (0 all), seconds each (the game's own 30)
-        bool Custom() const { return health != 20 || aura != 0 || refill != 10 || debris != -1 || !nametags || !lockOn || !idleTimer; }
+        bool Custom() const { return health != 20 || aura != 0 || refill != 10 || debris != -1 || !nametags || !lockOn || !idleTimer || stat[0] || stat[1] || stat[2] || stat[3]; }
     };
     std::string MatchSettingsAttribute(); // this PC's own, as PD_MATCH
     void SetHostMatchSettings(const std::string& attribute, bool mine);

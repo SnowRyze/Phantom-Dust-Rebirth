@@ -151,6 +151,10 @@ namespace pdnet
                 else if (key == "match_nametags") c.matchNametags = _stricmp(value.c_str(), "off") != 0;
                 else if (key == "match_lockon") c.matchLockOn = _stricmp(value.c_str(), "off") != 0;
                 else if (key == "match_idle_timer") c.matchIdleTimer = _stricmp(value.c_str(), "off") != 0;
+                else if (key == "match_stat_damage" && !value.empty()) c.matchStat[0] = (std::clamp)(std::stoi(value), -9, 9);
+                else if (key == "match_stat_speed" && !value.empty()) c.matchStat[1] = (std::clamp)(std::stoi(value), -90, 90);
+                else if (key == "match_stat_homing" && !value.empty()) c.matchStat[2] = (std::clamp)(std::stoi(value), -90, 90);
+                else if (key == "match_stat_aura" && !value.empty()) c.matchStat[3] = (std::clamp)(std::stoi(value), -90, 90);
                 else if (key == "match_env_count" && !value.empty()) c.matchEnvCount = (std::clamp)(std::stoi(value), 0, 32);
                 else if (key == "match_env_time" && !value.empty()) c.matchEnvSeconds = (std::clamp)(std::stoi(value), 5, 600);
                 else if (key == "match_env_off" && !value.empty()) c.matchEnvOff = static_cast<uint32_t>(std::stoul(value, nullptr, 16));
