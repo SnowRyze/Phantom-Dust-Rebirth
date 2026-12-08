@@ -642,7 +642,9 @@ namespace pdnet::p2p
                 // Team match froze for everyone after "connection to <peer> interrupted" on one link. Reliable, EOS
                 // resends them once the connection is back: a short pause instead of a freeze. Unordered, as plain UDP
                 // was for the game: no packet waits behind a lost one. Pings stay unreliable, to measure loss.
-                s.Reliability = o.channel == kControl ? EOS_EPacketReliability::EOS_PR_ReliableOrdered
+                bool capsule = o.channel == kLook && o.data.size() > 4 && memcmp(o.data.data(), "PDCC", 4) == 0; // numbered, so order doesn't matter
+                s.Reliability = capsule ? EOS_EPacketReliability::EOS_PR_ReliableUnordered
+                              : o.channel == kControl ? EOS_EPacketReliability::EOS_PR_ReliableOrdered
                               : (o.channel == kGame || (o.channel == kDetour && o.data.size() > 4 && o.data[4] != detour::kHello)) && GetConfig().p2pGameReliable ? EOS_EPacketReliability::EOS_PR_ReliableUnordered
                                                                                   : EOS_EPacketReliability::EOS_PR_UnreliableUnordered;
                 s.bDisableAutoAcceptConnection = EOS_FALSE;

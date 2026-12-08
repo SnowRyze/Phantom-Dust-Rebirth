@@ -70,6 +70,7 @@ namespace pdnet
         int matchOddHealth[2] = { 40, 10 }, matchOddAura[2] = {}, matchOddRefill[2] = { 10, 10 }, matchOddStat[2][4] = {};
         int matchEnvCount = 0;              // match_env_count=: Special Environment: how many a match uses (0 all)
         int matchEnvSeconds = 30;           // match_env_time=: Special Environment: seconds per environment
+        int matchCaptures = 3;              // match_captures=1-9: Capture the Capsule: captures that win the match
         uint32_t matchEnvOff = 0;           // match_env_off=hex: Special Environment pool entries left out (bit N = entry N)
         int matchDebris = -1;               // match_debris=: debris damage: -1 base, -2 none (no hit), 0 none (knockdown), 1..10 every piece
         int matchRefill = 10;               // match_refill=5..20: Aura refill multiplier x10 (10 = x1, on top of the case's rate)

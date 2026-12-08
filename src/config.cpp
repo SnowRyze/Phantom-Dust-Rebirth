@@ -174,6 +174,7 @@ namespace pdnet
                 }
                 else if (key == "match_env_count" && !value.empty()) c.matchEnvCount = (std::clamp)(std::stoi(value), 0, 32);
                 else if (key == "match_env_time" && !value.empty()) c.matchEnvSeconds = (std::clamp)(std::stoi(value), 5, 600);
+                else if (key == "match_captures" && !value.empty()) c.matchCaptures = (std::clamp)(std::stoi(value), 1, 9);
                 else if (key == "match_env_off" && !value.empty()) c.matchEnvOff = static_cast<uint32_t>(std::stoul(value, nullptr, 16));
                 else if (key == "match_debris" && !value.empty()) c.matchDebris = (std::clamp)(std::stoi(value), -2, 10);
                 else if (key == "match_refill" && !value.empty()) c.matchRefill = (std::clamp)(std::stoi(value), 5, 20);

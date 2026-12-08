@@ -2059,7 +2059,7 @@ namespace pdnet::gamepatches
         enum : uint8_t { kAskTake = 1, kAskDrop, kAskReturn, kAskCapture };
 #pragma pack(push, 1)
         struct CapsuleNow { uint8_t state, carrier, hand; uint16_t change; Vec3 at; };
-        struct CapsuleState { char magic[4]; uint8_t kind, from; uint32_t count; uint8_t score[2]; CapsuleNow capsule[2]; };
+        struct CapsuleState { char magic[4]; uint8_t kind, from; uint32_t count; uint8_t score[2], target; CapsuleNow capsule[2]; };
         struct CapsuleAsk { char magic[4]; uint8_t kind, from, what, capsule, hand; uint16_t change; Vec3 at; };
 #pragma pack(pop)
         constexpr float kTouch = 15.0f;     // the game's own reach for orbs and bodies
@@ -2067,7 +2067,7 @@ namespace pdnet::gamepatches
         constexpr float kOrbHeight = 9.0f;  // the game's orbs float this far over the ground
         CapsuleState g_capsuleNow{};
         CapsuleAsk g_capsuleAsk{};          // this player's ask in progress (what 0: none)
-        ULONGLONG g_askUntil = 0, g_askSent = 0, g_stateSent = 0;
+        ULONGLONG g_askUntil = 0, g_askSent = 0, g_stateSent = 0, g_wonAt = 0;
         int g_capsuleHand = -1;             // this player's slot with a capsule in it
         std::mutex g_capsulePacketLock;
         std::vector<CapsuleState> g_statesIn;
@@ -2112,7 +2112,8 @@ namespace pdnet::gamepatches
             g_capsuleNow.capsule[1].at = g_capsules.at[1];
             g_capsuleAsk = {};
             g_capsuleHand = -1;
-            g_stateSent = 0;
+            g_stateSent = g_wonAt = 0;
+            g_capsuleNow.target = static_cast<uint8_t>((std::clamp)(MatchSettingsInUse().captures, 1, 9));
             std::lock_guard guard(g_capsulePacketLock);
             g_statesIn.clear();
             g_asksIn.clear();
@@ -2130,11 +2131,13 @@ namespace pdnet::gamepatches
             g_stateSent = 0; // send now
         }
 
+        bool CapsuleWon() { return g_capsuleNow.score[0] >= g_capsuleNow.target || g_capsuleNow.score[1] >= g_capsuleNow.target; }
+
         // On the deciding PC only.
         void DecideAsk(const CapsuleAsk& ask)
         {
             uint8_t* player = CapsulePlayer(ask.from);
-            if (!player || ask.capsule > 1 || ask.hand > 3) return;
+            if (!player || ask.capsule > 1 || ask.hand > 3 || CapsuleWon()) return;
             int t = ask.capsule, team = TeamIndex(player);
             const CapsuleNow c = g_capsuleNow.capsule[t];
             if (team < 0 || ask.change != c.change) return;
@@ -2299,7 +2302,12 @@ namespace pdnet::gamepatches
                     if (holds)
                     {
                         if (free && own.state == kAtHome && Distance(at, g_capsules.at[team]) < kHomeReach) Ask(me, kAskCapture, theirs, hand);
-                        else CapsuleSound(2, nullptr); // the game's refusal
+                        else
+                        {
+                            CapsuleSound(2, nullptr); // the game's refusal
+                            Log(L"capsule: no capture - %.0f from home (reach %.0f), own capsule %s, action %d", Distance(at, g_capsules.at[team]), kHomeReach,
+                                own.state == kAtHome ? L"home" : own.state == kCarried ? L"stolen" : L"dropped", action);
+                        }
                     }
                     else if (effect(5) || effect(0xc) || effect(hand + 0xd) || slot[0xf] != -1 || slot[0x10] != -1) CapsuleSound(2, nullptr);
                     else Ask(me, kAskTake, theirs, hand);
@@ -2314,6 +2322,53 @@ namespace pdnet::gamepatches
             }
             buttons(me);
             memcpy(blocked, kept, sizeof(kept));
+        }
+
+        // ---- The match's end ----
+        // The teams still in the match, as FUN_14012c510 counts its players: object +0x20, and not marked as left (0x1404bca08).
+        bool InMatch(int slot) { uint8_t* p = CapsulePlayer(slot); return p && PlayerInt(p, 0x20) != 0 && reinterpret_cast<int32_t*>(At(0x1404bca08))[slot] == 0; }
+        int OnlyTeam() // the one team left (0 / 1), or -1
+        {
+            bool in[2] = {};
+            for (int slot = 0; slot < 4; ++slot)
+                if (InMatch(slot)) if (int t = TeamIndex(CapsulePlayer(slot)); t >= 0) in[t] = true;
+            return in[0] == in[1] ? -1 : in[0] ? 0 : 1;
+        }
+
+        // The end check, each frame of the fight (FUN_14012c510, jump at 0x14012b18e). Enough captures, or one team left, ends
+        // the match the game's way (FUN_14012bb00) on every PC; the deciding one waits 0.3 s, so the others have the score
+        // first. The clock running out stays the game's.
+        void HookedBattleEnd(int32_t* a)
+        {
+            if (g_capsules.ready && CapsuleBattle() && Fighting())
+            {
+                ULONGLONG now = GetTickCount64();
+                CapsuleRules(now);
+                bool won = CapsuleWon();
+                if (won && !g_wonAt) g_wonAt = now;
+                if ((won && (!Deciding() || now - g_wonAt >= 300)) || OnlyTeam() >= 0)
+                {
+                    Log(L"capsule: the match ends, captures %d : %d (first to %d)%s", g_capsuleNow.score[0], g_capsuleNow.score[1], g_capsuleNow.target, won ? L"" : L" - one team left");
+                    reinterpret_cast<void (*)()>(At(0x14012bb00))();
+                    return;
+                }
+            }
+            reinterpret_cast<void (*)(int32_t*)>(At(0x14012c510))(a);
+        }
+
+        // KO Battle's winner (FUN_14012cb00, call at 0x14012c79d: by kills), then the captures': the winning team's number goes
+        // in 0x1404bbe04 (-1 a draw) and each player's place in 0x1404bc5c0 (0 won, 1 lost, 3 a draw), as Tag Team's.
+        int64_t HookedKoWinner()
+        {
+            int64_t r = reinterpret_cast<int64_t (*)()>(At(0x14012cb00))();
+            if (!g_capsules.ready || !CapsuleBattle()) return r;
+            int left = OnlyTeam(), a = g_capsuleNow.score[0], b = g_capsuleNow.score[1];
+            int winner = CapsuleWon() || left < 0 ? (a > b ? 0 : b > a ? 1 : -1) : left;
+            *reinterpret_cast<int32_t*>(At(0x1404bbe04)) = winner < 0 ? -1 : g_capsules.team[winner];
+            for (int slot = 0; slot < 4; ++slot)
+                if (InMatch(slot)) reinterpret_cast<int32_t*>(At(0x1404bc5c0))[slot] = winner < 0 ? 3 : TeamIndex(CapsulePlayer(slot)) == winner ? 0 : 1;
+            Log(L"capsule: winner: %s (captures %d : %d)", winner < 0 ? L"a draw" : winner ? L"the second team" : L"the first team", a, b);
+            return r;
         }
 
         // Still the object made for this entry (and not memory the game has since used for something else).
@@ -2397,6 +2452,9 @@ namespace pdnet::gamepatches
             Log(L"gamepatch: Capture the Capsule's capsules on the field %s", ok ? L"hooked" : L"NOT hooked");
             ok = ok && HookCall(0x14024f148, 0x1402517c0, reinterpret_cast<void*>(&HookedPlayerButtons));
             Log(L"gamepatch: Capture the Capsule's pick-ups %s", ok ? L"hooked" : L"NOT hooked");
+            bool end = ok && HookCall(0x14012c79d, 0x14012cb00, reinterpret_cast<void*>(&HookedKoWinner))
+                && HookCall(0x14012b18e, 0x14012c510, reinterpret_cast<void*>(&HookedBattleEnd));
+            Log(L"gamepatch: Capture the Capsule's win by captures %s", end ? L"hooked" : L"NOT hooked");
             // The hand's name for the body record: lea rdx, "PLAYER" in the HUD (FUN_140151f90).
             uint8_t* lea = At(0x140152705);
             if (ok && memcmp(lea, "\x48\x8d\x15\x68\xe2\x19\x00", 7) == 0)
@@ -3468,6 +3526,10 @@ namespace pdnet::gamepatches
         // An Annihilate the Odd One lobby has one more row: Settings For (Odd One / Others), which picks whose starting
         // health, starting Aura, Aura refill and base stats the rows show and change (the user, 2026-12-08).
         constexpr int kOddGroupRow = 10;
+        // A Capture the Capsule lobby has one more row: Captures to Win.
+        constexpr int kCapturesRow = 10;
+        bool g_customCapsule = false;
+        bool CapsuleLobby() { return rulesets::Capsule(*reinterpret_cast<volatile int32_t*>(At(0x1405277b4)), *reinterpret_cast<volatile int32_t*>(At(0x1405277fc))); }
         const char* kGroupKey[2] = { "match_odd_host_", "match_odd_others_" };
         // The Base Stats page (A on its row): the stats as the user listed them, with the game's attribute index of each
         // (FUN_140270b00's switch: 0 damage, 1 speed, 2 homing, 3 Aura recovery; the game caps each total at 9 / 90).
@@ -3510,6 +3572,7 @@ namespace pdnet::gamepatches
             m.envOff = c.matchEnvOff;
             m.envCount = c.matchEnvCount;
             m.envSeconds = c.matchEnvSeconds;
+            m.captures = c.matchCaptures;
             for (int k = 0; k < 2; ++k)
             {
                 m.odd[k] = { (std::min)(c.matchOddHealth[k], kMaxHealth), c.matchOddAura[k], c.matchOddRefill[k], {} };
@@ -3653,7 +3716,7 @@ namespace pdnet::gamepatches
         }
 
         int EnvPages() { return (std::max)(1, static_cast<int>((g_envPool.size() + kEnvRows - 1) / kEnvRows)); }
-        int CustomRowCount() { return g_customEnv ? kCustomRowsMax : g_customOdd ? kCustomRows + 1 : kCustomRows; }
+        int CustomRowCount() { return g_customEnv ? kCustomRowsMax : g_customOdd || g_customCapsule ? kCustomRows + 1 : kCustomRows; }
 
         // The per-player settings the rows show: the chosen group's in an Odd One lobby, else everyone's.
         MatchSettings::Group Shown(const MatchSettings& m)
@@ -3783,6 +3846,11 @@ namespace pdnet::gamepatches
             {
                 sprintf_s(g_customRow[kOddGroupRow], "\a160wSettings For\f\a1#\a230c%s\f\a0#", g_oddGroup ? "Others" : "Odd One");
                 strcpy_s(g_customHint[kOddGroupRow], "Annihilate the Odd One: whose Starting Health, Starting Aura, Aura Refill and Base Stats the rows above show.");
+            }
+            if (g_customCapsule)
+            {
+                sprintf_s(g_customRow[kCapturesRow], "\a160wCaptures to Win\f\a1#\a230c%d\f\a0#", m.captures);
+                sprintf_s(g_customHint[kCapturesRow], "Capture the Capsule: the first team with this many captures wins (default 3, at most 9).%s", who);
             }
             if (g_customEnv)
             {
@@ -4009,6 +4077,7 @@ namespace pdnet::gamepatches
             else if (row == 5) { c.nametagsOnBodies = !c.nametagsOnBodies; UseOwnSettings(); }
             else if (row == 6) c.matchLockOn = !c.matchLockOn;
             else if (row == kIdleTimerRow) c.matchIdleTimer = !c.matchIdleTimer;
+            else if (row == kCapturesRow && g_customCapsule) c.matchCaptures = (std::clamp)(c.matchCaptures + direction, 1, 9);
             else if (row == kEnvCountRow && g_customEnv)
             {
                 // 1 .. the pool's size, then All (0) at the top.
@@ -4025,7 +4094,7 @@ namespace pdnet::gamepatches
                            { "match_nametags", onOff(c.matchNametags) }, { "match_lockon", onOff(c.matchLockOn) },
                            { "match_idle_timer", onOff(c.matchIdleTimer) },
                            { "nametags_on_bodies", onOff(c.nametagsOnBodies) }, { "match_env_count", std::to_string(c.matchEnvCount) },
-                           { "match_env_time", std::to_string(c.matchEnvSeconds) } };
+                           { "match_env_time", std::to_string(c.matchEnvSeconds) }, { "match_captures", std::to_string(c.matchCaptures) } };
             if (g >= 0)
             {
                 values.push_back({ std::string(kGroupKey[g]) + "health", std::to_string(health) });
@@ -4807,6 +4876,7 @@ namespace pdnet::gamepatches
                     LoadEnvPool();
                     g_customEnv = SpecialEnvironmentLobby() && !g_envPool.empty();
                     g_customOdd = OddOneLobby();
+                    g_customCapsule = CapsuleLobby();
                     g_oddGroup = 0;
                 }
                 RefreshCustomRows();
@@ -6538,7 +6608,7 @@ namespace pdnet::gamepatches
                 // KO Battle's description (livesession_en.ssb 0xb2a)
                 { "The player who defeats the most opponents", "Two teams. Steal the other team's capsule from their spawn" },
                 { "wins. Everyone's Health is limited to 5", "and bring it to yours while your own is at home. A knockdown" },
-                { "a player respawns after a duration of time", "drops it. Defeated players respawn. First to 3 captures wins." },
+                { "a player respawns after a duration of time", "drops it. Defeated players respawn. Most captures wins." },
             };
             const Swap* swap = nullptr;
             bool inArg = false;
@@ -10358,6 +10428,31 @@ namespace pdnet::gamepatches
         return done;
     }
 
+    bool CapsuleHud(char (&score)[96], char (&todo)[96], char (&own)[96])
+    {
+        score[0] = todo[0] = own[0] = 0;
+        if (!g_capsules.ready || !CapsuleBattle() || !Fighting()) return false;
+        int local = *reinterpret_cast<volatile int32_t*>(At(0x1404bbe00));
+        uint8_t* me = CapsulePlayer(local);
+        int team = me ? TeamIndex(me) : -1;
+        if (team < 0) return false;
+        const CapsuleNow &theirs = g_capsuleNow.capsule[1 - team], &mine = g_capsuleNow.capsule[team];
+        const Vec3& at = *reinterpret_cast<Vec3*>(me + 0x12e40);
+        sprintf_s(score, "Captures: your team %d - %d other team (first to %d)", g_capsuleNow.score[team], g_capsuleNow.score[1 - team], g_capsuleNow.target);
+        if (theirs.state == kCarried && theirs.carrier == local)
+        {
+            float home = Distance(at, g_capsules.at[team]);
+            if (home >= kHomeReach) sprintf_s(todo, "Carry the capsule to your own capsule's spot (%.0f away)", home);
+            else strcpy_s(todo, mine.state == kAtHome ? "Press the capsule's button to capture it" : "Get your own capsule back home to capture this one");
+        }
+        else if (theirs.state == kCarried) strcpy_s(todo, "Your partner has their capsule");
+        else if (Distance(at, theirs.at) < kTouch) strcpy_s(todo, "Press a skill button to take the capsule");
+        else if (theirs.state == kDropped) strcpy_s(todo, "Their capsule is on the ground");
+        if (mine.state == kCarried && mine.carrier < 4) sprintf_s(own, "%.40s has your capsule: knock them down", reinterpret_cast<const char*>(At(0x1404bca30) + mine.carrier * 0x41));
+        else if (mine.state == kDropped) strcpy_s(own, "Your capsule is on the ground: touch it to return it");
+        return true;
+    }
+
     void CapsulePacket(const uint8_t* data, size_t size)
     {
         std::lock_guard guard(g_capsulePacketLock);
@@ -11095,7 +11190,7 @@ namespace pdnet::gamepatches
     void UseOwnSettings() { SetNametagsOnBodies(GetConfig().nametagsOnBodies, L"this PC's pdnet.ini"); }
 
     // health,aura,refill,debris,nametags,lockon,envoff(hex),envcount,envtime,idletimer,4 stats, then the Odd One's and the
-    // Others' health,aura,refill,4 stats.
+    // Others' health,aura,refill,4 stats, then Capture the Capsule's captures to win.
     std::string FormatMatchSettings(const MatchSettings& m)
     {
         char env[16];
@@ -11109,6 +11204,7 @@ namespace pdnet::gamepatches
             s += "," + std::to_string(m.odd[k].health) + "," + std::to_string(m.odd[k].aura) + "," + std::to_string(m.odd[k].refill);
             for (int i = 0; i < 4; ++i) s += "," + std::to_string(m.odd[k].stat[i]);
         }
+        s += "," + std::to_string(m.captures);
         return s;
     }
 
@@ -11120,10 +11216,11 @@ namespace pdnet::gamepatches
         int h = 20, a = 0, r = 10, d = -1, n = 1, l = 1;
         unsigned int e = 0;
         int ec = 0, es = 30, it = 1, st[4] = {};
+        int cw = 3;
         int od[2][7] = { { 40, 0, 10, 0, 0, 0, 0 }, { 10, 0, 10, 0, 0, 0, 0 } };
-        if (sscanf_s(attribute.c_str(), "%d,%d,%d,%d,%d,%d,%x,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", &h, &a, &r, &d, &n, &l, &e, &ec, &es, &it,
+        if (sscanf_s(attribute.c_str(), "%d,%d,%d,%d,%d,%d,%x,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", &h, &a, &r, &d, &n, &l, &e, &ec, &es, &it,
                      &st[0], &st[1], &st[2], &st[3], &od[0][0], &od[0][1], &od[0][2], &od[0][3], &od[0][4], &od[0][5], &od[0][6],
-                     &od[1][0], &od[1][1], &od[1][2], &od[1][3], &od[1][4], &od[1][5], &od[1][6]) >= 3) // fields a host lacks: their defaults
+                     &od[1][0], &od[1][1], &od[1][2], &od[1][3], &od[1][4], &od[1][5], &od[1][6], &cw) >= 3) // fields a host lacks: their defaults
         {
             s = { (std::clamp)(h, 5, kMaxHealth), (std::clamp)(a, 0, 99), (std::clamp)(r, 5, 20) };
             s.debris = (std::clamp)(d, -2, 10);
@@ -11139,6 +11236,7 @@ namespace pdnet::gamepatches
             s.envOff = e;
             s.envCount = (std::max)(ec, 0);
             s.envSeconds = (std::clamp)(es, 5, 600);
+            s.captures = (std::clamp)(cw, 1, 9);
         }
         return s;
     }
@@ -11152,7 +11250,7 @@ namespace pdnet::gamepatches
             changed = mine != g_matchMine || s.health != g_hostMatch.health || s.aura != g_hostMatch.aura || s.refill != g_hostMatch.refill ||
                       s.debris != g_hostMatch.debris || s.nametags != g_hostMatch.nametags || s.lockOn != g_hostMatch.lockOn || s.idleTimer != g_hostMatch.idleTimer ||
                       memcmp(s.stat, g_hostMatch.stat, sizeof(s.stat)) != 0 || memcmp(s.odd, g_hostMatch.odd, sizeof(s.odd)) != 0 ||
-                      s.envOff != g_hostMatch.envOff || s.envCount != g_hostMatch.envCount || s.envSeconds != g_hostMatch.envSeconds;
+                      s.envOff != g_hostMatch.envOff || s.envCount != g_hostMatch.envCount || s.envSeconds != g_hostMatch.envSeconds || s.captures != g_hostMatch.captures;
             g_hostMatch = s;
             g_matchMine = mine;
         }
@@ -11199,6 +11297,7 @@ namespace pdnet::gamepatches
         c.matchEnvOff = m.envOff;
         c.matchEnvCount = m.envCount;
         c.matchEnvSeconds = m.envSeconds;
+        c.matchCaptures = m.captures;
         auto onOff = [](bool on) { return std::string(on ? "on" : "off"); };
         char env[16];
         sprintf_s(env, "%x", c.matchEnvOff);
@@ -11206,7 +11305,7 @@ namespace pdnet::gamepatches
             { "match_health", std::to_string(c.matchHealth) }, { "match_aura", std::to_string(c.matchAura) }, { "match_refill", std::to_string(c.matchRefill) },
             { "match_debris", std::to_string(c.matchDebris) }, { "match_nametags", onOff(c.matchNametags) }, { "match_lockon", onOff(c.matchLockOn) },
             { "match_idle_timer", onOff(c.matchIdleTimer) }, { "nametags_on_bodies", onOff(c.nametagsOnBodies) }, { "match_env_off", env },
-            { "match_env_count", std::to_string(c.matchEnvCount) }, { "match_env_time", std::to_string(c.matchEnvSeconds) } };
+            { "match_env_count", std::to_string(c.matchEnvCount) }, { "match_env_time", std::to_string(c.matchEnvSeconds) }, { "match_captures", std::to_string(c.matchCaptures) } };
         const char* stats[4] = { "stat_damage", "stat_speed", "stat_homing", "stat_aura" };
         for (int i = 0; i < 4; ++i) values.push_back({ std::string("match_") + stats[i], std::to_string(c.matchStat[i]) });
         for (int k = 0; k < 2; ++k)

@@ -10,6 +10,8 @@ namespace pdnet::gamepatches
 
     // A Capture the Capsule message from another player (p2p::SendCapsule); any thread.
     void CapsulePacket(const uint8_t* data, size_t size);
+    // Capture the Capsule's lines on the battle screen: the score, what to do, this team's capsule ("" = none). False outside its battles.
+    bool CapsuleHud(char (&score)[96], char (&todo)[96], char (&own)[96]);
 
     // Sends a call in the game's code at `site` (a 5-byte call or jump to `target`, both Ghidra addresses) to `hook` instead.
     // False, with nothing changed, if the code there isn't that call.
@@ -44,6 +46,7 @@ namespace pdnet::gamepatches
         // +0x33114, as the Lobby Settings' Environments page shows them). Not part of Custom(): that rule is never rated.
         uint32_t envOff = 0;
         int envCount = 0, envSeconds = 30; // how many of them a match uses (0 all), seconds each (the game's own 30)
+        int captures = 3; // Capture the Capsule: captures that win the match (1-9); not part of Custom(), as envOff
         // Annihilate the Odd One lobbies (rule 11): the per-player settings (starting health, starting Aura, Aura refill,
         // base stats) are set apart for the Odd One (the host, match slot 0) and the Others; the rest stay shared. The
         // defaults are the rule's own: the Odd One starts with 40 health, the Others with 10 (FUN_14024e790).

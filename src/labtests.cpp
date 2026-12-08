@@ -600,7 +600,18 @@ namespace pdnet::labtests
 
         void HookedHudDraw(int64_t hud)
         {
-            if (!FilmActive()) { GameHud(hud); return; }
+            if (!FilmActive())
+            {
+                GameHud(hud);
+                char score[96], todo[96], own[96];
+                if (gamepatches::CapsuleHud(score, todo, own)) // where a film's controls go
+                {
+                    ScreenText(24, 300, score, 0xffffffff);
+                    if (*todo) ScreenText(24, 314, todo, 0xffffd060);
+                    if (*own) ScreenText(24, 328, own, 0xffff8060);
+                }
+                return;
+            }
             if (!g_hudHidden) GameHud(hud);
             else
             {
