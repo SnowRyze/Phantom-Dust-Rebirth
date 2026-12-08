@@ -769,13 +769,15 @@ namespace
                         }
             }
 
-            // The pads, in Xbox layout (SDL's south / east / west / north buttons are A / B / X / Y wherever they sit).
-            shared->sequence = shared->sequence + 1;
-            MemoryBarrier();
+            // The pads, in Xbox layout (SDL's south / east / west / north buttons are A / B / X / Y wherever they sit). Read
+            // from SDL first and only then copied in: SDL's calls can wait on its controller thread (a DualSense over
+            // Bluetooth), and the sequence number stayed odd for all that time, so pdnet's reads failed and the pad
+            // flickered removed / added (blankfairy, 2026-12-06).
+            pdnet::pads::Pad fresh[pdnet::pads::kMaxPads] = {};
             for (int i = 0; i < pdnet::pads::kMaxPads; ++i)
             {
                 Slot& s = slots[i];
-                pdnet::pads::Pad& p = shared->pads[i];
+                pdnet::pads::Pad& p = fresh[i];
                 if (!s.pad) { p = {}; continue; }
                 struct { SDL_GamepadButton sdl; uint32_t xbox; } const kButtons[] = {
                     { SDL_GAMEPAD_BUTTON_SOUTH, pdnet::pads::kA }, { SDL_GAMEPAD_BUTTON_EAST, pdnet::pads::kB },
@@ -802,6 +804,9 @@ namespace
                 p.rightTrigger = (std::max)(0.0f, axis(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
                 memcpy(p.name, s.name, sizeof(p.name));
             }
+            shared->sequence = shared->sequence + 1;
+            MemoryBarrier();
+            memcpy(const_cast<pdnet::pads::Pad*>(shared->pads), fresh, sizeof(fresh));
             shared->heartbeat = GetTickCount();
             MemoryBarrier();
             shared->sequence = shared->sequence + 1;

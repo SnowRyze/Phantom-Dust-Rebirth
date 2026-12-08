@@ -41,19 +41,35 @@ namespace pdnet
             return static_cast<pads::Shared*>(view);
         }
 
-        // One slot's pad, copied consistently (pdlaunch writes with a sequence number, odd while writing).
-        bool ReadPad(int slot, pads::Pad& out)
+        // One slot's pad, copied consistently (pdlaunch writes with a sequence number, odd while writing). busy (if given):
+        // no consistent copy could be made, which says nothing about the pad. A DualSense flickered removed / added
+        // hundreds of times a session (blankfairy, Stable 17, 2026-12-06: 299 times, back within one 50 ms check, same id):
+        // pdlaunch held the sequence odd while it read the pads from SDL, 8 spins weren't enough, and the failed copy was
+        // taken for "no pad". Now it tries for up to about 2 ms (giving up the CPU between tries), and Watch leaves a busy
+        // read alone.
+        bool ReadPad(int slot, pads::Pad& out, bool* busy = nullptr)
         {
+            if (busy) *busy = false;
             if (!g_shared || g_shared->magic != pads::kMagic || g_shared->version != pads::kVersion) return false;
-            for (int attempt = 0; attempt < 8; ++attempt)
+            LARGE_INTEGER start, now, freq;
+            QueryPerformanceCounter(&start);
+            QueryPerformanceFrequency(&freq);
+            for (int attempt = 0;; ++attempt)
             {
                 uint32_t before = g_shared->sequence;
-                if (before & 1) { YieldProcessor(); continue; }
-                MemoryBarrier();
-                out = g_shared->pads[slot];
-                MemoryBarrier();
-                if (g_shared->sequence == before) return out.id != 0 && GetTickCount() - g_shared->heartbeat < 2000;
+                if (!(before & 1))
+                {
+                    MemoryBarrier();
+                    out = g_shared->pads[slot];
+                    MemoryBarrier();
+                    if (g_shared->sequence == before) return out.id != 0 && GetTickCount() - g_shared->heartbeat < 2000;
+                }
+                if (attempt < 16) { YieldProcessor(); continue; }
+                QueryPerformanceCounter(&now);
+                if ((now.QuadPart - start.QuadPart) * 1000 > freq.QuadPart * 2) break; // 2 ms
+                SwitchToThread();
             }
+            if (busy) *busy = true;
             return false;
         }
 
@@ -90,7 +106,7 @@ namespace pdnet
             GamepadReading GetCurrentReading()
             {
                 pads::Pad p{};
-                if (!ReadPad(m_slot, p) || p.id != m_id) return m_last; // gone: GamepadRemoved follows
+                if (!ReadPad(m_slot, p) || p.id != m_id) return m_last; // gone (GamepadRemoved follows), or no clean copy just now
                 GamepadReading r{};
                 r.Buttons = static_cast<GamepadButtons>(p.buttons);
                 r.LeftThumbstickX = p.leftX;
@@ -218,8 +234,9 @@ namespace pdnet
                     for (int slot = 0; slot < pads::kMaxPads; ++slot)
                     {
                         pads::Pad p{};
-                        uint32_t id = ReadPad(slot, p) ? p.id : 0;
-                        if (id == ids[slot]) continue;
+                        bool busy = false;
+                        uint32_t id = ReadPad(slot, p, &busy) ? p.id : 0;
+                        if (busy || id == ids[slot]) continue; // busy: pdlaunch mid-write, nothing known; next check
                         Gamepad gone{ nullptr }, added{ nullptr };
                         {
                             std::lock_guard guard(m_lock);
