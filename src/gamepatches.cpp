@@ -3338,10 +3338,13 @@ namespace pdnet::gamepatches
         const char* kCaseItems[2] = { "Buy Arsenal Case", "Sell Arsenal Case" };
         const char* kCaseHints[2] = { "Buy an arsenal case.\nA case is necessary to create a new arsenal.", "Sell arsenal cases that you don't need." };
         bool CaseItemsReady() { return g_logItemReady && g_pushMenu; } // no items that can't work
-        // Test Arsenal: only in the Lab of the multiplayer menu, not the lobby's (a battle from there would break the lobby).
+        // Test Arsenal: only in the Lab of the multiplayer menu, not the lobby's (a battle from there would break the lobby),
+        // nor the story's (game mode 0x1404bc9d4 = 0, the Lab opened from the town's menu: the town stays loaded, and the
+        // battle crashed placing the players, FUN_14024e190 -> FUN_1401646d0 reading the spawn points from a null table;
+        // Melody, Stable 17, 2026-12-08, twice. Every working Test Arsenal in the logs started in game mode 2).
         const char* kTestItem = "Test Arsenal";
         const char* kTestHint = "Battle an AI copy of your arsenal to try it out.\nNo rewards, nothing counts for the scoreboard.";
-        bool TestItemWanted() { return CaseItemsReady() && !g_editorFromLobby; }
+        bool TestItemWanted() { return CaseItemsReady() && !g_editorFromLobby && *reinterpret_cast<volatile int32_t*>(At(0x1404bc9d4)) != 0; }
 
         bool CaseItems(const char* added, int64_t* args, int64_t& result)
         {

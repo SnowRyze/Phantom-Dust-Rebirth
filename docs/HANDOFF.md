@@ -106,6 +106,10 @@ Ideas, not planned (notes in the change log and reference notes):
 
 # Change log (newest first)
 
+## December 2026
+
+Stable 17.0.9: Test Arsenal crash from the story's Lab (Melody, Stable 17, 2026-12-08; twice, map 17 and map 3): they opened the Arsenal Lab from the town's menu (menu 45 from 1, game mode 0x1404bc9d4 = 0, game state 6) and picked Test Arsenal; the battle crashed placing the players (FUN_14024e190 -> FUN_1401646d0, spawn point 1 / 2 read from a null table: reading 0x50 / 0xa0). Every working Test Arsenal in the logs (cardinalgate_ 244, beebo 44, Snowbo 30) started from the multiplayer menu's Lab (game mode 2); the skill preview before it doesn't matter. Test Arsenal is now left out of the Lab when the game mode is 0 (TestItemWanted). Not tried in game.
+
 ## November 2026
 
 Stable 17.0.6: crash on revive after partner lock (2026-12-02 log of cardinalgate_, Stable 17, Tag Team): down, they pressed RB (lock onto partner on, then off); partner lock's Unlock set the target block's index to -1 but left +0xc (a target is held) on, and the game's own target update skips the block while the player is down. Revived, the first HUD frame (FUN_140150c30) read the targetable entry -1 with no check and crashed (PDUWP+0x15145e, reading 0x2000000b7). Unlock now clears +0xc too, and the HUD hook turns off, for each draw, any lock that doesn't lead to a real target, on this PC's player as well as a watched one (it was only for the watched one).
