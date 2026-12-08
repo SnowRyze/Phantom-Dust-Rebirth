@@ -1569,6 +1569,7 @@ int wmain(int argc, wchar_t** argv)
     std::thread keyboard(ReadKeyboard, pid, localState); // until the game exits
     FilmsFolder(L"Imported");
     FilmsFolder(L"Exported");
+    FilmsFolder(L"Rulesets"); // saved Lobby Settings rulesets (gamepatches.cpp, rulesets.cpp): the same access
     bool injected = Inject(pid);
     if (injected) InjectPdpl(pid, localState);
     std::thread liveMods; // until the game exits

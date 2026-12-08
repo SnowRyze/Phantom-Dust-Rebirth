@@ -13,6 +13,7 @@
 #include "mods.h"
 #include "variants.h"
 #include "p2p.h"
+#include "rulesets.h"
 #include "../launcher/zipread.h"
 #include <fstream>
 #include <winrt/Windows.ApplicationModel.Core.h>
@@ -2585,6 +2586,8 @@ namespace pdnet::gamepatches
         const char* kOptionLabels[kSettingRows] = { "Name", "Voice Mode", "Partner Aim", "Dead Colour", "Ally Colour", "Foe Colour",
                                                     "Logo Volume", "Discord Lobby", "Discord Join" };
         std::atomic<bool> g_typingName{ false };
+        std::atomic<bool> g_typingRuleset{ false }; // a ruleset's name is being typed (Lobby Settings, Rulesets page)
+        void RulesetChar(uint32_t ch);              // (below) a character typed for it
         std::atomic<bool> g_settingsDirty{ false }; // changed in the Settings screen since it opened or was last saved
         std::atomic<bool> g_confirmingSave{ false }; // "Save all settings?" is showing (HookedButtons)
         Config g_settingsSaved;                     // the settings as they were then (restored when leaving unsaved)
@@ -2687,6 +2690,7 @@ namespace pdnet::gamepatches
                     {
                         window.CharacterReceived([](CoreWindow const&, CharacterReceivedEventArgs const& e)
                         {
+                            if (g_typingRuleset) { e.Handled(true); RulesetChar(e.KeyCode()); return; }
                             if (!g_typingName) return;
                             if (!InSettings()) { FinishTyping(false); return; } // left the Settings screen
                             e.Handled(true);
@@ -2700,7 +2704,7 @@ namespace pdnet::gamepatches
                             }
                             RefreshSettingRows();
                         });
-                        window.KeyDown([](CoreWindow const&, KeyEventArgs const& e) { if (g_typingName && InSettings()) e.Handled(true); });
+                        window.KeyDown([](CoreWindow const&, KeyEventArgs const& e) { if ((g_typingName || g_typingRuleset) && InSettings()) e.Handled(true); });
                         Log(L"gamepatch: settings: keyboard input for names ready");
                     });
                 }
@@ -2905,12 +2909,12 @@ namespace pdnet::gamepatches
         // The Settings screen shows three rows: Starting Health, Starting Aura, Aura Refill. Left / right changes them when
         // this PC hosts the lobby (saved in pdnet.ini at once and sent to the lobby); for the others they show the host's.
         // A Special Environment lobby has three more: Environments (its page), Environment Count, Environment Time.
-        constexpr int kCustomRows = 9, kCustomRowsMax = 12;
-        constexpr int kIdleTimerRow = 7, kStatsRow = 8;
-        constexpr int kEnvListRow = 9, kEnvCountRow = 10, kEnvTimeRow = 11;
+        constexpr int kCustomRows = 10, kCustomRowsMax = 13;
+        constexpr int kIdleTimerRow = 7, kStatsRow = 8, kRulesetsRow = 9;
+        constexpr int kEnvListRow = 10, kEnvCountRow = 11, kEnvTimeRow = 12;
         // An Annihilate the Odd One lobby has one more row: Settings For (Odd One / Others), which picks whose starting
         // health, starting Aura, Aura refill and base stats the rows show and change (the user, 2026-12-08).
-        constexpr int kOddGroupRow = 9;
+        constexpr int kOddGroupRow = 10;
         const char* kGroupKey[2] = { "match_odd_host_", "match_odd_others_" };
         // The Base Stats page (A on its row): the stats as the user listed them, with the game's attribute index of each
         // (FUN_140270b00's switch: 0 damage, 1 speed, 2 homing, 3 Aura recovery; the game caps each total at 9 / 90).
@@ -2937,6 +2941,7 @@ namespace pdnet::gamepatches
         const char* kCustomViewBar = "\a8#Select \a580r\a3#Back";
         const char* kEnvBar = "\a8#Select  LB / RB Page \a2#On / Off \a580r\a3#Back";
         const char* kEnvViewBar = "\a8#Select  LB / RB Page \a580r\a3#Back";
+        const char* kRulesetsBar = "\a8#Select  LB / RB Page \a2#Save / Load \a580r\a5#Delete \a3#Back";
 
         bool OddOneLobby() { return *reinterpret_cast<volatile int32_t*>(At(0x1405277fc)) == 11; }
 
@@ -2971,6 +2976,21 @@ namespace pdnet::gamepatches
         struct EnvEntry { int skill; char name[40]; };
         std::vector<EnvEntry> g_envPool; // read when Lobby Settings opens (mods can change the skill data)
         bool g_statsPage = false;       // the Base Stats page shown
+        // The Rulesets page (A on its row; the user, 2026-12-08, after Halo 3's game variants): row 0 saves the lobby's
+        // settings, game type and rule as a new ruleset (a name is typed; rulesets.cpp keeps the files), the rows below
+        // list the saved ones (A loads one into the Lobby Settings, host only; Y twice deletes it; LB / RB page).
+        bool g_rulesetsPage = false;
+        int g_rulesetPage = 0;
+        std::vector<rulesets::Ruleset> g_rulesets;
+        std::wstring g_rulesetTyped;     // under g_typedLock
+        std::string g_rulesetSuggested;  // the name saved when none is typed
+        std::atomic<int> g_rulesetFinish{ 0 };       // from the keyboard: 1 Enter (save), 2 Esc (cancel)
+        std::atomic<bool> g_rulesetRefresh{ false }; // a typed character: the rows show it on the game's thread
+        ULONGLONG g_typingEndedAt = 0;   // A / B just after typing ends are the same key press (Enter, Esc): not used
+        int g_rulesetDeleteRow = -1;
+        ULONGLONG g_rulesetDeleteAt = 0;
+        int g_rulesetNoticeRow = -1;     // a result shown in that row's hint until the cursor moves
+        std::string g_rulesetNotice;
         int g_envPage = -1;             // -1: the main rows; else the Environments page shown
         bool g_customOdd = false;       // this Lobby Settings screen has the Settings For row (an Annihilate the Odd One lobby)
         int g_oddGroup = 0;             // which the rows show there: 0 the Odd One, 1 the Others
@@ -3117,9 +3137,58 @@ namespace pdnet::gamepatches
             }
         }
 
+        int RulesetSlots() { return CustomRowCount() - 1; }
+        int RulesetPages() { return (std::max)(1, static_cast<int>((g_rulesets.size() + RulesetSlots() - 1) / RulesetSlots())); }
+
+        void RefreshRulesetRows()
+        {
+            int rows = CustomRowCount();
+            for (int r = 0; r < rows; ++r) { g_customRow[r][0] = 0; g_customHint[r][0] = 0; }
+            std::string typed;
+            {
+                std::lock_guard guard(g_typedLock);
+                typed = winrt::to_string(g_rulesetTyped);
+            }
+            if (g_typingRuleset)
+            {
+                sprintf_s(g_customRow[0], "\a160wName\f\a1#\a230c%s_\f\a0#", typed.c_str());
+                sprintf_s(g_customHint[0], "Type a name: Enter or A saves (none typed: %s), Esc or B cancels.", g_rulesetSuggested.c_str());
+            }
+            else
+            {
+                strcpy_s(g_customRow[0], "\a160wSave Current Settings\f\a1#\a230cNew\f\a0#");
+                strcpy_s(g_customHint[0], "A: save the Lobby Settings, game type and rule as a ruleset, in the Rulesets folder next to Setup.bat.");
+            }
+            int slots = RulesetSlots();
+            if (g_rulesets.empty())
+            {
+                strcpy_s(g_customRow[1], "\a160wNo rulesets yet\f\a1#\a230c\f\a0#");
+                strcpy_s(g_customHint[1], "Saved rulesets show here. Rulesets from other players go in the Rulesets folder next to Setup.bat.");
+            }
+            for (int r = 1; r < rows; ++r)
+            {
+                size_t i = static_cast<size_t>(g_rulesetPage) * slots + (r - 1);
+                if (i >= g_rulesets.size()) break;
+                const rulesets::Ruleset& s = g_rulesets[i];
+                if (g_rulesetDeleteRow == r)
+                {
+                    strcpy_s(g_customRow[r], "\a160wDelete this ruleset?\f\a1#\a230cY again\f\a0#");
+                    sprintf_s(g_customHint[r], "Press Y (or Delete) again to delete \"%s\" for good. Move to another row to keep it.", s.name.c_str());
+                    continue;
+                }
+                sprintf_s(g_customRow[r], "\a160w%s\f\a1#\a230c%s %s\f\a0#", s.name.c_str(), rulesets::TypeShort(s.gameType), rulesets::RuleShort(s.rule));
+                char page[32] = "";
+                if (RulesetPages() > 1) sprintf_s(page, " Page %d of %d.", g_rulesetPage + 1, RulesetPages());
+                sprintf_s(g_customHint[r], "%s - %s. A: load it%s. Y: delete.%s", rulesets::TypeName(s.gameType), rulesets::RuleName(s.rule),
+                          g_matchMine ? "" : " (lobby host only)", page);
+            }
+            if (g_rulesetNoticeRow >= 0 && g_rulesetNoticeRow < rows) strncpy_s(g_customHint[g_rulesetNoticeRow], g_rulesetNotice.c_str(), _TRUNCATE);
+        }
+
         void RefreshCustomRows()
         {
             MatchSettings m = MatchSettingsInUse();
+            if (g_rulesetsPage) { RefreshRulesetRows(); return; }
             if (g_envPage >= 0) { RefreshEnvRows(m); return; }
             if (g_statsPage) { RefreshStatRows(m); return; }
             MatchSettings::Group shown = Shown(m);
@@ -3138,8 +3207,9 @@ namespace pdnet::gamepatches
             strcpy_s(value[6], m.lockOn ? "On" : "Off");
             strcpy_s(value[kIdleTimerRow], m.idleTimer ? "On" : "Off");
             strcpy_s(value[kStatsRow], shown.stat[0] || shown.stat[1] || shown.stat[2] || shown.stat[3] ? "Changed" : "Default");
+            strcpy_s(value[kRulesetsRow], "Save / Load");
             const char* labels[kCustomRows] = { "Starting Health", "Starting Aura", "Aura Refill", "Debris Damage", "Nametags",
-                                                "Nametags on Bodies", "Lock-On", "Inactivity Timer", "Base Stats" };
+                                                "Nametags on Bodies", "Lock-On", "Inactivity Timer", "Base Stats", "Rulesets" };
             for (int r = 0; r < kCustomRows; ++r) sprintf_s(g_customRow[r], "\a160w%s\f\a1#\a230c%s\f\a0#", labels[r], value[r]);
             bool mine = g_matchMine;
             const char* who = mine ? "" : " Set by the lobby host.";
@@ -3155,6 +3225,7 @@ namespace pdnet::gamepatches
             sprintf_s(g_customHint[kIdleTimerRow], "After a while without action the match clock drops to 30 seconds (default On). Off: it never drops.%s%s", who, m.Custom() ? " Unrated." : "");
             const char* whose = !g_customOdd ? "every player's" : g_oddGroup ? "the Others'" : "the Odd One's";
             sprintf_s(g_customHint[kStatsRow], "Damage, Homing, Speed and Aura Regen added to %s, unseen in the match. A: change them.%s%s", whose, who, m.Custom() ? " Unrated." : "");
+            strcpy_s(g_customHint[kRulesetsRow], "Save these settings with the game type and rule as a ruleset, or load a saved one. A: open.");
             if (g_customOdd)
             {
                 sprintf_s(g_customRow[kOddGroupRow], "\a160wSettings For\f\a1#\a230c%s\f\a0#", g_oddGroup ? "Others" : "Odd One");
@@ -3223,6 +3294,127 @@ namespace pdnet::gamepatches
             scores::PublishMatchSettings();
         }
 
+        // ---- Rulesets page ----
+        void ShowRulesetNotice(int row, const std::string& text)
+        {
+            g_rulesetNoticeRow = row;
+            g_rulesetNotice = text;
+        }
+
+        void OpenRulesets()
+        {
+            g_rulesets = rulesets::List();
+            g_rulesetPage = 0;
+            g_rulesetDeleteRow = -1;
+            g_rulesetNoticeRow = -1;
+            g_typingRuleset = false;
+            g_rulesetsPage = true;
+            RefreshCustomRows();
+            Log(L"gamepatch: Lobby Settings: Rulesets (%d saved, in %s)", static_cast<int>(g_rulesets.size()), rulesets::Dir().c_str());
+        }
+
+        void StartRulesetTyping()
+        {
+            {
+                std::lock_guard guard(g_typedLock);
+                g_rulesetTyped.clear();
+            }
+            g_rulesetSuggested = rulesets::SuggestedName();
+            g_rulesetNoticeRow = -1;
+            g_rulesetFinish = 0;
+            g_typingRuleset = true;
+            TypingThread();
+            RefreshCustomRows();
+        }
+
+        // Game thread only: saves (keep) or drops the typed name.
+        void FinishRulesetTyping(bool keep)
+        {
+            if (!g_typingRuleset.exchange(false)) return;
+            g_typingEndedAt = GetTickCount64();
+            std::string name;
+            {
+                std::lock_guard guard(g_typedLock);
+                name = winrt::to_string(g_rulesetTyped);
+            }
+            if (keep)
+            {
+                int type = *reinterpret_cast<volatile int32_t*>(At(0x1405277b4)), rule = *reinterpret_cast<volatile int32_t*>(At(0x1405277fc));
+                std::string savedAs;
+                std::string error = rulesets::Save(name.empty() ? g_rulesetSuggested : name, type, rule, g_bodyTags != 0, FormatMatchSettings(MatchSettingsInUse()), savedAs);
+                g_rulesets = rulesets::List();
+                ShowRulesetNotice(0, error.empty() ? "Saved as \"" + savedAs + "\" in the Rulesets folder next to Setup.bat." : error);
+            }
+            RefreshCustomRows();
+        }
+
+        // The window's thread (TypingThread): the typed name changes; Enter / Esc are handed to the game's thread.
+        void RulesetChar(uint32_t ch)
+        {
+            if (!InSettings() || !g_rulesetsPage) { g_typingRuleset = false; return; }
+            if (ch == 13) { g_rulesetFinish = 1; return; }
+            if (ch == 27) { g_rulesetFinish = 2; return; }
+            {
+                std::lock_guard guard(g_typedLock);
+                if (ch == 8) { if (!g_rulesetTyped.empty()) g_rulesetTyped.pop_back(); }
+                else if (ch >= 32 && ch < 127 && ch != '%' && g_rulesetTyped.size() < 32) g_rulesetTyped += static_cast<wchar_t>(ch);
+            }
+            g_rulesetRefresh = true;
+        }
+
+        size_t RulesetAt(int row)
+        {
+            if (row < 1) return SIZE_MAX;
+            size_t i = static_cast<size_t>(g_rulesetPage) * RulesetSlots() + (row - 1);
+            return i < g_rulesets.size() ? i : SIZE_MAX;
+        }
+
+        // Loads a ruleset's Lobby Settings. The lobby's game type and rule stay: they're set when the session is made.
+        bool LoadRuleset(int row)
+        {
+            size_t i = RulesetAt(row);
+            if (i == SIZE_MAX) return false;
+            if (!g_matchMine)
+            {
+                ShowRulesetNotice(row, "Only the lobby host loads rulesets.");
+                RefreshCustomRows();
+                return false;
+            }
+            const rulesets::Ruleset r = g_rulesets[i];
+            UseMatchSettings(ParseMatchSettings(r.settings), r.bodyTags);
+            scores::PublishMatchSettings();
+            int type = *reinterpret_cast<volatile int32_t*>(At(0x1405277b4)), rule = *reinterpret_cast<volatile int32_t*>(At(0x1405277fc));
+            std::string notice = "Loaded \"" + r.name + "\".";
+            if (r.gameType != type || r.rule != rule)
+                notice += std::string(" Made for ") + rulesets::TypeName(r.gameType) + " - " + rulesets::RuleName(r.rule) + ": this lobby's type and rule stay.";
+            ShowRulesetNotice(row, notice);
+            RefreshCustomRows();
+            Log(L"gamepatch: Lobby Settings: ruleset '%S' loaded (made for type %d rule %d; the lobby is %d / %d)", r.name.c_str(), r.gameType, r.rule, type, rule);
+            return true;
+        }
+
+        // Y on a ruleset asks; Y again on the same row deletes it.
+        int DeleteRuleset(int row)
+        {
+            size_t i = RulesetAt(row);
+            if (i == SIZE_MAX) return -1;
+            if (g_rulesetDeleteRow != row)
+            {
+                g_rulesetDeleteRow = row;
+                g_rulesetDeleteAt = GetTickCount64();
+                g_rulesetNoticeRow = -1;
+                RefreshCustomRows();
+                return 37;
+            }
+            g_rulesetDeleteRow = -1;
+            bool ok = rulesets::Delete(g_rulesets[i]);
+            g_rulesets = rulesets::List();
+            if (g_rulesetPage >= RulesetPages()) g_rulesetPage = RulesetPages() - 1;
+            ShowRulesetNotice(row, ok ? "Deleted." : "Couldn't delete it.");
+            RefreshCustomRows();
+            return ok ? 0 : 1;
+        }
+
         int StepIn(const int* steps, size_t n, int now, int direction)
         {
             size_t i = 0;
@@ -3236,13 +3428,14 @@ namespace pdnet::gamepatches
         {
             if (g_envPage >= 0) { ToggleEnv(row); return; }
             if (g_statsPage) { ChangeStat(row, direction); return; }
+            if (g_rulesetsPage) return; // A, Y and LB / RB work there
             if (g_customOdd && row == kOddGroupRow) // anyone can look at either group
             {
                 g_oddGroup ^= 1;
                 RefreshCustomRows();
                 return;
             }
-            if (row == kEnvListRow || row == kStatsRow) return; // Environments, Base Stats: A opens them
+            if (row == kEnvListRow || row == kStatsRow || row == kRulesetsRow) return; // Environments, Base Stats, Rulesets: A opens them
             if (!g_matchMine) { Log(L"gamepatch: Custom Settings: only the lobby host changes them"); return; }
             Config& c = EditableConfig();
             int g = g_customOdd ? g_oddGroup : -1;
@@ -3306,6 +3499,8 @@ namespace pdnet::gamepatches
             g_customMatch = true;
             g_envPage = -1;
             g_statsPage = false;
+            g_rulesetsPage = false;
+            g_typingRuleset = false;
             g_theatre = false;
             g_modsList = false;
             g_settingsOpenedAt = GetTickCount64();
@@ -3754,7 +3949,7 @@ namespace pdnet::gamepatches
         int64_t CustomButtons(int64_t* args, int64_t buttons)
         {
             static bool eatB = false;  // B that went back from the page: kept from the script until let go
-            if (args && args[0] != 0) return buttons & (g_envPage >= 0 || g_statsPage || eatB ? ~0x3030ll : ~0x1010ll);
+            if (args && args[0] != 0) return buttons & (g_envPage >= 0 || g_statsPage || g_rulesetsPage || eatB ? ~0x3030ll : ~0x1010ll);
             static bool held[4] = {}; // A, B, RB, LB
             uint8_t keys[256];
             bool haveKeys = KeysHeld(keys);
@@ -3765,6 +3960,56 @@ namespace pdnet::gamepatches
             for (int i = 0; i < 4; ++i) { pressed[i] = now[i] && !held[i]; held[i] = now[i]; }
             auto sound = [](int64_t which) { int64_t s[2] = { which, 0 }; reinterpret_cast<InputFn>(At(0x140261750))(s); };
             if (!now[1]) eatB = false;
+            if (g_rulesetsPage)
+            {
+                bool justTyped = GetTickCount64() - g_typingEndedAt < 400;
+                if (g_typingRuleset)
+                {
+                    int finish = g_rulesetFinish.exchange(0);
+                    if (g_rulesetRefresh.exchange(false)) RefreshCustomRows();
+                    if (finish == 1 || pressed[0]) { sound(0); FinishRulesetTyping(true); }
+                    else if (finish == 2 || pressed[1]) { sound(1); FinishRulesetTyping(false); eatB = true; }
+                    return buttons & ~0x3030ll;
+                }
+                if (pressed[1] && !justTyped)
+                {
+                    sound(1);
+                    g_rulesetsPage = false;
+                    eatB = true;
+                    RefreshCustomRows();
+                    return buttons & ~0x3030ll;
+                }
+                int cursor = ListCursorRow(CustomRowCount());
+                if ((g_rulesetDeleteRow >= 0 && (cursor != g_rulesetDeleteRow || GetTickCount64() - g_rulesetDeleteAt > 5000)) ||
+                    (g_rulesetNoticeRow >= 0 && cursor != g_rulesetNoticeRow))
+                {
+                    g_rulesetDeleteRow = -1;
+                    g_rulesetNoticeRow = -1;
+                    RefreshCustomRows();
+                }
+                if ((pressed[2] || pressed[3]) && RulesetPages() > 1)
+                {
+                    sound(37);
+                    g_rulesetPage = (g_rulesetPage + (pressed[2] ? 1 : -1) + RulesetPages()) % RulesetPages();
+                    g_rulesetDeleteRow = -1;
+                    g_rulesetNoticeRow = -1;
+                    RefreshCustomRows();
+                }
+                if (pressed[0] && !justTyped)
+                {
+                    if (cursor == 0) { sound(0); StartRulesetTyping(); }
+                    else if (cursor > 0) sound(LoadRuleset(cursor) ? 0 : 1);
+                }
+                static bool heldY = false;
+                bool y = AnyPadHolds(0x20) || (haveKeys && keys[VK_DELETE]); // Y, Delete
+                if (y && !heldY && cursor > 0)
+                {
+                    int result = DeleteRuleset(cursor);
+                    if (result >= 0) sound(result);
+                }
+                heldY = y;
+                return buttons & ~0x3030ll;
+            }
             if (g_statsPage)
             {
                 if (pressed[1])
@@ -3789,6 +4034,11 @@ namespace pdnet::gamepatches
                     sound(0);
                     ShowStatsPage(true);
                     Log(L"gamepatch: Lobby Settings: Base Stats");
+                }
+                else if (row == kRulesetsRow)
+                {
+                    sound(0);
+                    OpenRulesets();
                 }
                 return eatB ? buttons & ~0x3030ll : buttons & ~0x1010ll;
             }
@@ -3950,7 +4200,7 @@ namespace pdnet::gamepatches
         bool CharacterSelectBar(const char* text, char* out, size_t size); // (below)
         int64_t HookedButtonBar(int64_t* args)
         {
-            const char* kSave = g_customMatch ? (g_envPage >= 0 ? (g_matchMine ? kEnvBar : kEnvViewBar) : g_matchMine ? kCustomBar : kCustomViewBar) : g_theatre ? kTheatreBar : g_modsList ? (ModPages() > 1 ? kModsPagesBar : kModsBar) : g_confirmingSave ? kConfirmBar : kNormalBar;
+            const char* kSave = g_customMatch ? (g_rulesetsPage ? kRulesetsBar : g_envPage >= 0 ? (g_matchMine ? kEnvBar : kEnvViewBar) : g_matchMine ? kCustomBar : kCustomViewBar) : g_theatre ? kTheatreBar : g_modsList ? (ModPages() > 1 ? kModsPagesBar : kModsBar) : g_confirmingSave ? kConfirmBar : kNormalBar;
             char text[64];
             if (args && args[0] == 1 && CopyString(reinterpret_cast<const char*>(args[1]), text, sizeof(text)) && strcmp(text, "LOADING") == 0 &&
                 CurrentMenu(MenuManager()) == kLobbyMenu && !g_matchLoadingSince)
@@ -3999,6 +4249,8 @@ namespace pdnet::gamepatches
                 {
                     g_envPage = -1;
                     g_statsPage = false;
+                    g_rulesetsPage = false;
+                    g_typingRuleset = false;
                     LoadEnvPool();
                     g_customEnv = SpecialEnvironmentLobby() && !g_envPool.empty();
                     g_customOdd = OddOneLobby();
@@ -10215,25 +10467,27 @@ namespace pdnet::gamepatches
 
     void UseOwnSettings() { SetNametagsOnBodies(GetConfig().nametagsOnBodies, L"this PC's pdnet.ini"); }
 
-    std::string MatchSettingsAttribute()
+    // health,aura,refill,debris,nametags,lockon,envoff(hex),envcount,envtime,idletimer,4 stats, then the Odd One's and the
+    // Others' health,aura,refill,4 stats.
+    std::string FormatMatchSettings(const MatchSettings& m)
     {
-        const Config& c = GetConfig();
-        return std::to_string(c.matchHealth) + "," + std::to_string(c.matchAura) + "," + std::to_string(c.matchRefill) + "," + std::to_string(c.matchDebris) +
-               "," + (c.matchNametags ? "1" : "0") + "," + (c.matchLockOn ? "1" : "0") + "," + [&] { char h[16]; sprintf_s(h, "%x", c.matchEnvOff); return std::string(h); }() +
-               "," + std::to_string(c.matchEnvCount) + "," + std::to_string(c.matchEnvSeconds) + "," + (c.matchIdleTimer ? "1" : "0") +
-               "," + std::to_string(c.matchStat[0]) + "," + std::to_string(c.matchStat[1]) + "," + std::to_string(c.matchStat[2]) + "," + std::to_string(c.matchStat[3]) +
-               [&] {
-                   std::string odd; // the Odd One's, then the Others': health, Aura, refill, the four stats
-                   for (int k = 0; k < 2; ++k)
-                   {
-                       odd += "," + std::to_string(c.matchOddHealth[k]) + "," + std::to_string(c.matchOddAura[k]) + "," + std::to_string(c.matchOddRefill[k]);
-                       for (int i = 0; i < 4; ++i) odd += "," + std::to_string(c.matchOddStat[k][i]);
-                   }
-                   return odd;
-               }();
+        char env[16];
+        sprintf_s(env, "%x", m.envOff);
+        std::string s = std::to_string(m.health) + "," + std::to_string(m.aura) + "," + std::to_string(m.refill) + "," + std::to_string(m.debris) + "," +
+                        (m.nametags ? "1" : "0") + "," + (m.lockOn ? "1" : "0") + "," + env + "," + std::to_string(m.envCount) + "," +
+                        std::to_string(m.envSeconds) + "," + (m.idleTimer ? "1" : "0");
+        for (int i = 0; i < 4; ++i) s += "," + std::to_string(m.stat[i]);
+        for (int k = 0; k < 2; ++k)
+        {
+            s += "," + std::to_string(m.odd[k].health) + "," + std::to_string(m.odd[k].aura) + "," + std::to_string(m.odd[k].refill);
+            for (int i = 0; i < 4; ++i) s += "," + std::to_string(m.odd[k].stat[i]);
+        }
+        return s;
     }
 
-    void SetHostMatchSettings(const std::string& attribute, bool mine)
+    std::string MatchSettingsAttribute() { return FormatMatchSettings(OwnMatch()); }
+
+    MatchSettings ParseMatchSettings(const std::string& attribute)
     {
         MatchSettings s;
         int h = 20, a = 0, r = 10, d = -1, n = 1, l = 1;
@@ -10259,6 +10513,12 @@ namespace pdnet::gamepatches
             s.envCount = (std::max)(ec, 0);
             s.envSeconds = (std::clamp)(es, 5, 600);
         }
+        return s;
+    }
+
+    void SetHostMatchSettings(const std::string& attribute, bool mine)
+    {
+        MatchSettings s = ParseMatchSettings(attribute);
         bool changed;
         {
             std::lock_guard guard(g_matchLock);
@@ -10290,37 +10550,53 @@ namespace pdnet::gamepatches
         return m;
     }
 
-    void ResetLobbySettings()
+    void UseMatchSettings(const MatchSettings& m, bool bodyTags)
     {
         Config& c = EditableConfig();
-        c.matchHealth = 20;
-        c.matchAura = 0;
-        c.matchRefill = 10;
-        c.matchDebris = -1;
-        c.matchNametags = true;
-        c.matchLockOn = true;
-        c.matchIdleTimer = true;
-        for (int& v : c.matchStat) v = 0;
+        c.matchHealth = m.health;
+        c.matchAura = m.aura;
+        c.matchRefill = m.refill;
+        c.matchDebris = m.debris;
+        c.matchNametags = m.nametags;
+        c.matchLockOn = m.lockOn;
+        c.matchIdleTimer = m.idleTimer;
+        for (int i = 0; i < 4; ++i) c.matchStat[i] = m.stat[i];
         for (int k = 0; k < 2; ++k)
         {
-            c.matchOddHealth[k] = k ? 10 : 40;
-            c.matchOddAura[k] = 0;
-            c.matchOddRefill[k] = 10;
-            for (int& v : c.matchOddStat[k]) v = 0;
+            c.matchOddHealth[k] = m.odd[k].health;
+            c.matchOddAura[k] = m.odd[k].aura;
+            c.matchOddRefill[k] = m.odd[k].refill;
+            for (int i = 0; i < 4; ++i) c.matchOddStat[k][i] = m.odd[k].stat[i];
         }
-        c.nametagsOnBodies = true;
-        c.matchEnvOff = 0;
-        c.matchEnvCount = 0;
-        c.matchEnvSeconds = 30;
-        SaveSettings({ { "match_health", "20" }, { "match_aura", "0" }, { "match_refill", "10" }, { "match_debris", "-1" },
-                       { "match_nametags", "on" }, { "match_lockon", "on" }, { "match_idle_timer", "on" }, { "nametags_on_bodies", "on" }, { "match_env_off", "0" },
-                       { "match_stat_damage", "0" }, { "match_stat_speed", "0" }, { "match_stat_homing", "0" }, { "match_stat_aura", "0" },
-                       { "match_odd_host_health", "40" }, { "match_odd_host_aura", "0" }, { "match_odd_host_refill", "10" },
-                       { "match_odd_host_stat_damage", "0" }, { "match_odd_host_stat_speed", "0" }, { "match_odd_host_stat_homing", "0" }, { "match_odd_host_stat_aura", "0" },
-                       { "match_odd_others_health", "10" }, { "match_odd_others_aura", "0" }, { "match_odd_others_refill", "10" },
-                       { "match_odd_others_stat_damage", "0" }, { "match_odd_others_stat_speed", "0" }, { "match_odd_others_stat_homing", "0" }, { "match_odd_others_stat_aura", "0" },
-                       { "match_env_count", "0" }, { "match_env_time", "30" } });
+        c.nametagsOnBodies = bodyTags;
+        c.matchEnvOff = m.envOff;
+        c.matchEnvCount = m.envCount;
+        c.matchEnvSeconds = m.envSeconds;
+        auto onOff = [](bool on) { return std::string(on ? "on" : "off"); };
+        char env[16];
+        sprintf_s(env, "%x", c.matchEnvOff);
+        std::vector<std::pair<std::string, std::string>> values = {
+            { "match_health", std::to_string(c.matchHealth) }, { "match_aura", std::to_string(c.matchAura) }, { "match_refill", std::to_string(c.matchRefill) },
+            { "match_debris", std::to_string(c.matchDebris) }, { "match_nametags", onOff(c.matchNametags) }, { "match_lockon", onOff(c.matchLockOn) },
+            { "match_idle_timer", onOff(c.matchIdleTimer) }, { "nametags_on_bodies", onOff(c.nametagsOnBodies) }, { "match_env_off", env },
+            { "match_env_count", std::to_string(c.matchEnvCount) }, { "match_env_time", std::to_string(c.matchEnvSeconds) } };
+        const char* stats[4] = { "stat_damage", "stat_speed", "stat_homing", "stat_aura" };
+        for (int i = 0; i < 4; ++i) values.push_back({ std::string("match_") + stats[i], std::to_string(c.matchStat[i]) });
+        for (int k = 0; k < 2; ++k)
+        {
+            std::string prefix = k ? "match_odd_others_" : "match_odd_host_";
+            values.push_back({ prefix + "health", std::to_string(c.matchOddHealth[k]) });
+            values.push_back({ prefix + "aura", std::to_string(c.matchOddAura[k]) });
+            values.push_back({ prefix + "refill", std::to_string(c.matchOddRefill[k]) });
+            for (int i = 0; i < 4; ++i) values.push_back({ prefix + stats[i], std::to_string(c.matchOddStat[k][i]) });
+        }
+        SaveSettings(values);
         UseOwnSettings();
+    }
+
+    void ResetLobbySettings()
+    {
+        UseMatchSettings(MatchSettings{}, true);
         Log(L"gamepatch: Lobby Settings: a new lobby - all back to the defaults");
     }
 

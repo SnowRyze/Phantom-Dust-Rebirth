@@ -70,6 +70,12 @@ namespace pdnet::gamepatches
     std::string MatchSettingsAttribute(); // this PC's own, as PD_MATCH
     void SetHostMatchSettings(const std::string& attribute, bool mine);
     MatchSettings MatchSettingsInUse();
+    // Lobby Settings as text (the PD_MATCH attribute's form, also kept in saved rulesets) and back; fields the text
+    // lacks keep their defaults.
+    std::string FormatMatchSettings(const MatchSettings& m);
+    MatchSettings ParseMatchSettings(const std::string& attribute);
+    // This PC's own Lobby Settings become `m` (and Nametags on Bodies `bodyTags`), saved in pdnet.ini.
+    void UseMatchSettings(const MatchSettings& m, bool bodyTags);
     // A battle has started (labtests' camera hook): the Aura refill multiplier goes on every player's rate.
     void MatchStarted();
     // Custom Settings' Nametags Off, in an online match: labtests' HUD hook draws no nametags then.
