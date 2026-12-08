@@ -1874,12 +1874,12 @@ namespace pdnet::gamepatches
 
         // Annihilate the Odd One (rule 11) in Battle Royale too (the user, 2026-12-08). The Create Game Session / lobby
         // rule picker's left / right (FUN_140183010) skips rules a game type can't have: Battle Royale skipped 11
-        // (`cmp ecx,0xb / je` at 0x14018308b), Tag Team 1 and 10, One-on-One 10 and 11. The rule's only battle effect is
+        // (`cmp ecx,0xb / je` at 0x14018308a), Tag Team 1 and 10, One-on-One 10 and 11. The rule's only battle effect is
         // the host's 40 health against the others' 10 (FUN_14024e790); teams come from the game type, so in Battle Royale
         // it is every player for themself with the host at 40.
         void OddOneInBattleRoyale()
         {
-            uint8_t* skip = At(0x14018308b);
+            uint8_t* skip = At(0x14018308a);
             if (memcmp(skip, "\x83\xf9\x0b\x74\xd1", 5) != 0)
             {
                 Log(L"gamepatch: Odd One in Battle Royale: rule picker not as expected - not patched");
