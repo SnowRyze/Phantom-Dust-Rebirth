@@ -2798,7 +2798,8 @@ namespace pdnet::gamepatches
         // a value on left / right (0x40004 / 0x80008) only from +4, once per press; the scripts' own reads (g1 #37) are +4
         // too. Outside a battle (state 0x1404bc950 6), left / right's repeats are added to +4, so every menu value keeps
         // stepping while held. The update ends with a jump to FUN_1401ad3c0 (0x1401d133e), hooked here.
-        // Only every other repeat is passed on (the user, 2026-12-08: the game's rate was too fast), after the first.
+        // Only every fourth repeat is passed on, after the first (the user, 2026-12-08: the game's rate, then half of it,
+        // were too fast).
         void HookedPadsRead()
         {
             static int repeats[4][2] = {};
@@ -2811,7 +2812,7 @@ namespace pdnet::gamepatches
                     {
                         if (pad[1] & sides[s]) { repeats[i][s] = 0; continue; }
                         if (!(pad[2] & sides[s])) continue;
-                        if (repeats[i][s]++ % 2 == 0) pad[1] |= pad[2] & sides[s];
+                        if (repeats[i][s]++ % 4 == 0) pad[1] |= pad[2] & sides[s];
                     }
                 }
             reinterpret_cast<void (*)()>(At(0x1401ad3c0))();
