@@ -2720,7 +2720,13 @@ namespace pdnet::gamepatches
             switch (row)
             {
             case kName:
+            {
+                // Held left / right repeats (HookedPadsRead): only a new press ends the typing it started.
+                static ULONGLONG started = 0;
+                if (g_typingName && GetTickCount64() - started < 700) return;
                 if (g_typingName) { FinishTyping(true); return; }
+                started = GetTickCount64();
+            }
                 {
                     std::lock_guard guard(g_typedLock);
                     g_typedName.clear();
@@ -2785,6 +2791,24 @@ namespace pdnet::gamepatches
         // knockdown, 5+ a bigger one. With 0 damage that stayed a flinch (Experimental 220), so for "0" each piece's own
         // size is kept here and added to +0x63ec when it hits - the same reaction as Base, without the health loss.
         std::unordered_map<uint8_t*, int> g_debrisSize; // attack -> its piece's size (Debris Damage 0 only)
+        // ---- Held left / right repeat in menus (the user, 2026-12-08: every field and setting) ----
+        // FUN_1401d1250 reads the pads each frame into 4 entries of 0x34 bytes at 0x14059b800: +0 held, +4 pressed this
+        // frame, +8 pressed or repeating (held past a delay, then every few frames; per-bit counters at +0x18), +0xc last
+        // frame's. The menu windows (FUN_14024b000) step the cursor on up / down from +8, so holding moves it, but change
+        // a value on left / right (0x40004 / 0x80008) only from +4, once per press; the scripts' own reads (g1 #37) are +4
+        // too. Outside a battle (state 0x1404bc950 6), left / right's repeats are added to +4, so every menu value keeps
+        // stepping while held. The update ends with a jump to FUN_1401ad3c0 (0x1401d133e), hooked here.
+        void HookedPadsRead()
+        {
+            if (*reinterpret_cast<volatile int32_t*>(At(0x1404bc950)) != 6)
+                for (int i = 0; i < 4; ++i)
+                {
+                    uint32_t* pad = reinterpret_cast<uint32_t*>(At(0x14059b800) + i * 0x34);
+                    pad[1] |= pad[2] & 0xc000cu;
+                }
+            reinterpret_cast<void (*)()>(At(0x1401ad3c0))();
+        }
+
         // ---- Base Stats (Lobby Settings) ----
         // FUN_14024d4d0(status record, attribute) is a player's stat as skills have changed it: the permanent level
         // (+0x61b8 + i * 0xc) plus the timed amount (+0x61bc) plus the stage environment's, capped at +-DAT_1402dcf30[i]
@@ -3960,33 +3984,6 @@ namespace pdnet::gamepatches
             for (int i = 0; i < 4; ++i) { pressed[i] = now[i] && !held[i]; held[i] = now[i]; }
             auto sound = [](int64_t which) { int64_t s[2] = { which, 0 }; reinterpret_cast<InputFn>(At(0x140261750))(s); };
             if (!now[1]) eatB = false;
-            // Holding left / right keeps changing a number (the user, 2026-12-08): the script changes it once per press
-            // (HookedOptionChanged); after 0.4 s held, it steps again every 0.08 s. On / Off rows and the pages' own rows
-            // (Environments, Rulesets) don't repeat.
-            if (g_envPage < 0 && !g_rulesetsPage && g_matchMine)
-            {
-                static int heldDirection = 0;
-                static ULONGLONG heldSince = 0, lastStep = 0;
-                float lx, ly, rx, ry;
-                bool stick = PadSticks(lx, ly, rx, ry);
-                bool left = AnyPadHolds(0x100) || (haveKeys && (keys[VK_LEFT] || keys['A'])) || (stick && lx < -0.5f);
-                bool right = AnyPadHolds(0x200) || (haveKeys && (keys[VK_RIGHT] || keys['D'])) || (stick && lx > 0.5f);
-                int direction = left == right ? 0 : left ? -1 : 1;
-                ULONGLONG tick = GetTickCount64();
-                if (direction != heldDirection) { heldDirection = direction; heldSince = lastStep = tick; }
-                else if (direction && tick - heldSince >= 400 && tick - lastStep >= 80)
-                {
-                    lastStep = tick;
-                    int row = ListCursorRow(CustomRowCount());
-                    bool number = g_statsPage ? row >= 0 && row < kStatRows
-                                              : row >= 0 && row <= 3 || (g_customEnv && (row == kEnvCountRow || row == kEnvTimeRow));
-                    if (number)
-                    {
-                        sound(37);
-                        ChangeCustom(row, direction);
-                    }
-                }
-            }
             if (g_rulesetsPage)
             {
                 bool justTyped = GetTickCount64() - g_typingEndedAt < 400;
@@ -10208,6 +10205,8 @@ namespace pdnet::gamepatches
                     for (uint64_t site : sites) hooked += HookCall(site, 0x14024d4d0, reinterpret_cast<void*>(&HookedStat)) ? 1 : 0;
                     Log(L"gamepatch: Lobby Settings: base stats %d of %d uses hooked", hooked, static_cast<int>(std::size(sites)));
                 }
+                Log(L"gamepatch: menus: held left / right repeat %s",
+                    HookCall(0x1401d133e, 0x1401ad3c0, reinterpret_cast<void*>(&HookedPadsRead)) ? L"hooked" : L"NOT hooked");
                 bool debris = HookCall(0x140250ed3, 0x140263ce0, reinterpret_cast<void*>(&HookedDebrisAttack));
                 bool trash = HookCall(0x140250f5b, 0x140263ce0, reinterpret_cast<void*>(&HookedDebrisAttack));
                 Log(L"gamepatch: Custom Settings: debris damage %s", debris && trash ? L"hooked" : L"NOT hooked");
