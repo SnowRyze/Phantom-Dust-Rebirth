@@ -1872,6 +1872,23 @@ namespace pdnet::gamepatches
             Log(L"gamepatch: Rated lobbies ready (the lobby's Rating option: Unrated / Rated, any rule)");
         }
 
+        // Annihilate the Odd One (rule 11) in Battle Royale too (the user, 2026-12-08). The Create Game Session / lobby
+        // rule picker's left / right (FUN_140183010) skips rules a game type can't have: Battle Royale skipped 11
+        // (`cmp ecx,0xb / je` at 0x14018308b), Tag Team 1 and 10, One-on-One 10 and 11. The rule's only battle effect is
+        // the host's 40 health against the others' 10 (FUN_14024e790); teams come from the game type, so in Battle Royale
+        // it is every player for themself with the host at 40.
+        void OddOneInBattleRoyale()
+        {
+            uint8_t* skip = At(0x14018308b);
+            if (memcmp(skip, "\x83\xf9\x0b\x74\xd1", 5) != 0)
+            {
+                Log(L"gamepatch: Odd One in Battle Royale: rule picker not as expected - not patched");
+                return;
+            }
+            bool ok = Write(skip + 3, { 0x90, 0x90 });
+            Log(L"gamepatch: Odd One in Battle Royale %s", ok ? L"ready" : L"NOT patched");
+        }
+
         // The shop's Online Store item (multiplayer only; Xbox store, dead without Xbox Live) becomes Max Credits &
         // Skills. Its handler calls the store routine at 0x1F04 (header, then g9 #3 with 1 starts fetching offers).
         // That routine is rewritten to push kMaxOutCode and call g9 #3, whose table entry is wrapped (HookedStoreStart)
@@ -9890,6 +9907,7 @@ namespace pdnet::gamepatches
             QuickJoinLabels();
             if (GetConfig().shopMaxOut) ShopMaxOut();
             if (GetConfig().ratedLobbies) RatedLobbies();
+            OddOneInBattleRoyale();
             if (GetConfig().ratedLobbies && !g_drawText) WrapCommand<MenuCommandFn>(0x1403eefe0 + 23 * 8, 0x140207840, &HookedDrawText, g_drawText, L"session info rated text");
             RenameAtLoad(); // "Xbox Live" -> "Online" before a script runs
             MenuTextPatches(GetConfig().ratedLobbies, GetConfig().scoreboard); // also "Xbox Live" -> "Online" in scripts already loaded
