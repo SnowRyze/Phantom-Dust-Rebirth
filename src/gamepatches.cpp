@@ -750,6 +750,7 @@ namespace pdnet::gamepatches
         PushMenuFn g_pushMenu = nullptr; // the original functions (trampolines)
         PopMenuFn g_popMenu = nullptr;
         std::atomic<bool> g_editorFromLobby{ false };
+        std::atomic<bool> g_labFromStory{ false }; // the Arsenal Lab was opened from the story's town menu (menu 1)
         bool g_noLobbyPreviewTold = false; // the lobby Lab's "no skill preview" line was logged this visit
         int32_t g_lobbyVariable2 = 0; // menu variable 2 as the lobby had it when its Arsenal Lab button was used
         void RestoreLobbyVariable2() { MenuVariables()[2] = g_lobbyVariable2; }
@@ -968,6 +969,7 @@ namespace pdnet::gamepatches
             }
             RenameStrings(); // cheap; covers string tables loaded after start-up
             if (menu != current) Log(L"menu: open %d (from %d)", menu, current);
+            if (menu == kLabMenu && !InLabMenus(current)) g_labFromStory = current == 1; // back from its own screens keeps it
             if (GetConfig().debugMenu && menu == 5 && current == 8)
             {
                 Log(L"menu: debug_menu=on - Split Screen opens the debug menu (menu 2) instead");
@@ -3339,12 +3341,13 @@ namespace pdnet::gamepatches
         const char* kCaseHints[2] = { "Buy an arsenal case.\nA case is necessary to create a new arsenal.", "Sell arsenal cases that you don't need." };
         bool CaseItemsReady() { return g_logItemReady && g_pushMenu; } // no items that can't work
         // Test Arsenal: only in the Lab of the multiplayer menu, not the lobby's (a battle from there would break the lobby),
-        // nor the story's (game mode 0x1404bc9d4 = 0, the Lab opened from the town's menu: the town stays loaded, and the
-        // battle crashed placing the players, FUN_14024e190 -> FUN_1401646d0 reading the spawn points from a null table;
-        // Melody, Stable 17, 2026-12-08, twice. Every working Test Arsenal in the logs started in game mode 2).
+        // nor the story's (the Lab opened from the town's menu, menu 1: the town stays loaded, and the battle crashed placing
+        // the players, FUN_14024e190 -> FUN_1401646d0 reading the spawn points from a null table; Melody, Stable 17,
+        // 2026-12-08, twice). Told apart by the menu the Lab was opened from: the game mode (0x1404bc9d4) is 0 in both Labs
+        // until a battle starts (Stable 17.0.9 checked it and lost the item in the multiplayer Lab too).
         const char* kTestItem = "Test Arsenal";
         const char* kTestHint = "Battle an AI copy of your arsenal to try it out.\nNo rewards, nothing counts for the scoreboard.";
-        bool TestItemWanted() { return CaseItemsReady() && !g_editorFromLobby && *reinterpret_cast<volatile int32_t*>(At(0x1404bc9d4)) != 0; }
+        bool TestItemWanted() { return CaseItemsReady() && !g_editorFromLobby && !g_labFromStory; }
 
         bool CaseItems(const char* added, int64_t* args, int64_t& result)
         {

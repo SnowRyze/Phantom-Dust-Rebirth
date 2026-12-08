@@ -108,6 +108,8 @@ Ideas, not planned (notes in the change log and reference notes):
 
 ## December 2026
 
+Stable 17.0.10: Test Arsenal back in the multiplayer menu's Lab (the user, 2026-12-08: 17.0.9 removed it there too). 17.0.9 checked the game mode 0x1404bc9d4, but it is 0 in both Labs until a battle starts (the 2 in the logs is set by Test Arsenal's own start). Now the menu the Lab was opened from decides: g_labFromStory is set when menu 45 opens from menu 1 (the town) and cleared when it opens from anywhere else outside the Lab's screens (36 for the multiplayer menu, 44 for the lobby). Not tried in game.
+
 Stable 17.0.9: Test Arsenal crash from the story's Lab (Melody, Stable 17, 2026-12-08; twice, map 17 and map 3): they opened the Arsenal Lab from the town's menu (menu 45 from 1, game mode 0x1404bc9d4 = 0, game state 6) and picked Test Arsenal; the battle crashed placing the players (FUN_14024e190 -> FUN_1401646d0, spawn point 1 / 2 read from a null table: reading 0x50 / 0xa0). Every working Test Arsenal in the logs (cardinalgate_ 244, beebo 44, Snowbo 30) started from the multiplayer menu's Lab (game mode 2); the skill preview before it doesn't matter. Test Arsenal is now left out of the Lab when the game mode is 0 (TestItemWanted). Not tried in game.
 
 ## November 2026
