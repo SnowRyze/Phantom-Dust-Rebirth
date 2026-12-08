@@ -755,76 +755,155 @@ namespace modsync
             return out;
         }
 
-        // The newest release of a catalog mod: its first .zip / .7z that the notes give a sha256 for.
-        // tag empty: the newest release; else that release (a lobby's). answered: GitHub's API answered (false: not
-        // reached, rate-limited or no such release), so a failure is that release's own (no usable file) and needn't be
-        // looked up again until there's a newer one.
-        bool LookUpRelease(const CatalogEntry& e, const std::string& tag, Release& r, std::string& why, bool& answered)
+        std::string PercentEncode(const std::string& s) // anything but unreserved characters
         {
-            answered = false;
-            std::string json, path = "/releases/latest";
-            if (!tag.empty())
+            std::string out;
+            for (char c : s)
             {
-                path = "/releases/tags/";
-                for (char c : tag) // percent-encode anything but unreserved characters
+                if (isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '.' || c == '_' || c == '~') out += c;
+                else { char hex[4]; sprintf_s(hex, "%%%02X", static_cast<unsigned char>(c)); out += hex; }
+            }
+            return out;
+        }
+
+        struct ReleaseFile { std::string url, digest; }; // digest: GitHub's own sha256 of the file ("" if it has none)
+
+        bool IsHex64(const std::string& h) { return h.size() == 64 && h.find_first_not_of("0123456789abcdef") == std::string::npos; }
+
+        std::string FileName(const std::string& url) { return PercentDecode(url.substr(url.find_last_of('/') + 1)); }
+
+        bool IsLooseModFile(const std::string& name)
+        {
+            std::wstring ext = Extension(Wide(name));
+            return ext == L".sp4" || ext == L".sp3" || Lower(name) == "modinfo.ini" || Lower(name) == "mod-info.ini";
+        }
+
+        // A file's "sha256 <file> <hex>" line in the release notes, or "".
+        std::string NotesSha(const std::string& notes, const std::string& name)
+        {
+            std::string marker = "sha256 " + name + " ";
+            size_t s = notes.find(marker);
+            std::string hex = s == std::string::npos ? "" : Lower(notes.substr(s + marker.size(), 64));
+            return IsHex64(hex) ? hex : "";
+        }
+
+        // A release from GitHub's website, which has no hourly limit (the user, 2026-12-09; the API allows 60 lookups an hour
+        // for each internet address): its list of files with their sha256 (the part of the release page the browser loads
+        // by itself), and the release page for the notes. False when anything is missing (a page that couldn't be read, no
+        // mod file, a mod file without a sha256), and then the API is asked.
+        bool ReleaseFromWebsite(const CatalogEntry& e, const std::string& wanted, std::string& tag, std::string& notes, std::vector<ReleaseFile>& files)
+        {
+            tag = wanted;
+            if (tag.empty())
+            {
+                if (!g_net->latestTag || !g_net->latestTag(Wide(e.repo), tag, 5000)) return false;
+                tag = PercentDecode(tag);
+            }
+            const std::string site = "https://github.com/" + e.repo + "/releases/";
+            std::string list;
+            if (!g_net->get(Wide(site + "expanded_assets/" + PercentEncode(tag)), list, 8000) ||
+                !g_net->get(Wide(site + "tag/" + PercentEncode(tag)), notes, 8000)) return false;
+            const std::string link = "href=\"/", folder = "/releases/download/", digest = "sha256:";
+            bool any = false;
+            for (size_t at = list.find(link); at != std::string::npos;)
+            {
+                size_t next = list.find(link, at + 1), from = at + link.size(), end = list.find('"', from);
+                if (end == std::string::npos) break;
+                std::string path = list.substr(from, end - from);
+                if (path.find(folder) != std::string::npos) // (the others are the source code archives)
                 {
-                    if (isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '.' || c == '_' || c == '~') path += c;
-                    else { char hex[4]; sprintf_s(hex, "%%%02X", static_cast<unsigned char>(c)); path += hex; }
+                    std::string entry = list.substr(end, next == std::string::npos ? next : next - end); // up to the next file
+                    size_t d = entry.find(digest);
+                    std::string hex = d == std::string::npos ? "" : Lower(entry.substr(d + digest.size(), 64));
+                    files.push_back({ "https://github.com/" + path, IsHex64(hex) ? hex : "" });
+                    std::string name = FileName(path);
+                    std::wstring ext = Extension(Wide(name));
+                    if (ext == L".zip" || ext == L".7z" || IsLooseModFile(name))
+                    {
+                        if (files.back().digest.empty() && NotesSha(notes, name).empty()) return false;
+                        any = true;
+                    }
                 }
+                at = next;
             }
-            if (!g_net->get(L"https://api.github.com/repos/" + Wide(e.repo) + Wide(path), json, 8000))
-            {
-                why = "GitHub didn't answer, or the repo has no release";
-                return false;
-            }
-            answered = true;
-            r = Release{};
-            r.tag = JsonGetString(json, "tag_name");
-            std::string body = JsonGetString(json, "body");
-            // The release's first .zip / .7z with a sha256 to check it against: a "sha256 <file> <hex>" line in the notes
-            // (the creator's own; it wins), else the "digest" GitHub works out for every file uploaded to a release
-            // ("sha256:<hex>", in the asset's entry before its browser_download_url). Creators need do nothing but upload.
-            auto isHex64 = [](const std::string& h) { return h.size() == 64 && h.find_first_not_of("0123456789abcdef") == std::string::npos; };
+            return any;
+        }
+
+        // The same from GitHub's API. False: not reached, rate-limited or no such release.
+        bool ReleaseFromApi(const CatalogEntry& e, const std::string& wanted, std::string& tag, std::string& notes, std::vector<ReleaseFile>& files)
+        {
+            std::string json, path = wanted.empty() ? "/releases/latest" : "/releases/tags/" + PercentEncode(wanted);
+            if (!g_net->get(L"https://api.github.com/repos/" + Wide(e.repo) + Wide(path), json, 8000)) return false;
+            tag = JsonGetString(json, "tag_name");
+            notes = JsonGetString(json, "body");
             const std::string key = "\"browser_download_url\"";
             size_t previous = 0; // where the asset before this one ended
-            std::vector<std::array<std::string, 3>> loose; // a release without an archive: its .sp4 / .sp3 and mod info (name, url, sha256)
-            for (size_t at = json.find(key); at != std::string::npos && r.url.empty(); previous = at, at = json.find(key, at + 1))
+            for (size_t at = json.find(key); at != std::string::npos; previous = at, at = json.find(key, at + 1))
             {
                 size_t i = SkipBlank(json, at + key.size());
                 if (i >= json.size() || json[i] != ':') continue;
                 i = SkipBlank(json, i + 1);
-                std::string url = JsonString(json, i);
-                std::string name = PercentDecode(url.substr(url.find_last_of('/') + 1));
-                std::wstring ext = Extension(Wide(name));
-                bool looseFile = ext == L".sp4" || ext == L".sp3" || Lower(name) == "modinfo.ini" || Lower(name) == "mod-info.ini";
-                if (ext != L".zip" && ext != L".7z" && !looseFile) continue;
-                std::string hex, from;
-                std::string marker = "sha256 " + name + " ";
-                if (size_t s = body.find(marker); s != std::string::npos && isHex64(Lower(body.substr(s + marker.size(), 64))))
+                ReleaseFile file{ JsonString(json, i), "" };
+                std::string entry = json.substr(previous, at - previous); // this asset's fields: "digest" comes before its url
+                size_t d = entry.rfind("\"digest\"");
+                if (d != std::string::npos)
                 {
-                    hex = Lower(body.substr(s + marker.size(), 64));
-                    from = "the release notes";
-                }
-                else
-                {
-                    std::string entry = json.substr(previous, at - previous); // this asset's fields
-                    size_t d = entry.rfind("\"digest\"");
-                    if (d != std::string::npos)
+                    size_t v = SkipBlank(entry, d + 8);
+                    if (v < entry.size() && entry[v] == ':' && (v = SkipBlank(entry, v + 1)) < entry.size() && entry[v] == '"')
                     {
-                        size_t v = SkipBlank(entry, d + 8);
-                        if (v < entry.size() && entry[v] == ':' && (v = SkipBlank(entry, v + 1)) < entry.size() && entry[v] == '"')
-                        {
-                            std::string digest = Lower(JsonString(entry, v));
-                            if (digest.rfind("sha256:", 0) == 0 && isHex64(digest.substr(7))) { hex = digest.substr(7); from = "GitHub"; }
-                        }
+                        std::string digest = Lower(JsonString(entry, v));
+                        if (digest.rfind("sha256:", 0) == 0 && IsHex64(digest.substr(7))) file.digest = digest.substr(7);
                     }
                 }
+                files.push_back(file);
+            }
+            return true;
+        }
+
+        // A catalog mod's release: its first .zip / .7z with a sha256.
+        // tag empty: the newest release; else that release (a lobby's). answered: GitHub answered (false: not reached,
+        // rate-limited or no such release), so a failure is that release's own (no usable file) and needn't be looked up
+        // again until there's a newer one.
+        bool LookUpRelease(const CatalogEntry& e, const std::string& tag, Release& r, std::string& why, bool& answered)
+        {
+            answered = false;
+            std::string foundTag, notes;
+            std::vector<ReleaseFile> files;
+            if (!ReleaseFromWebsite(e, tag, foundTag, notes, files))
+            {
+                foundTag.clear();
+                notes.clear();
+                files.clear();
+                g_log(L"mods: %S: its release couldn't be read from GitHub's website - asking the API", e.id.c_str());
+                if (!ReleaseFromApi(e, tag, foundTag, notes, files))
+                {
+                    why = "GitHub didn't answer, or the repo has no release";
+                    return false;
+                }
+            }
+            answered = true;
+            r = Release{};
+            r.tag = foundTag;
+            // The release's first .zip / .7z with a sha256 to check it against: a "sha256 <file> <hex>" line in the notes
+            // (the creator's own; it wins), else the one GitHub works out for every file uploaded to a release. Creators
+            // need do nothing but upload.
+            std::vector<std::array<std::string, 3>> loose; // a release without an archive: its .sp4 / .sp3 and mod info (name, url, sha256)
+            for (const auto& file : files)
+            {
+                std::string name = FileName(file.url);
+                std::wstring ext = Extension(Wide(name));
+                bool looseFile = IsLooseModFile(name);
+                if (ext != L".zip" && ext != L".7z" && !looseFile) continue;
+                std::string hex = NotesSha(notes, name);
+                bool fromNotes = !hex.empty();
+                if (!fromNotes) hex = file.digest;
                 if (hex.empty()) continue;
-                if (looseFile) { loose.push_back({ name, url, hex }); continue; }
-                r.url = url;
+                if (looseFile) { loose.push_back({ name, file.url, hex }); continue; }
+                r.url = file.url;
                 r.asset = name;
                 r.sha = hex;
-                if (from == "GitHub") g_log(L"mods: %S %S: %S's sha256 from GitHub (no line in the release notes)", e.id.c_str(), r.tag.c_str(), name.c_str());
+                if (!fromNotes) g_log(L"mods: %S %S: %S's sha256 from GitHub (no line in the release notes)", e.id.c_str(), r.tag.c_str(), name.c_str());
+                break;
             }
             if (r.tag.empty()) { why = "no release found"; return false; }
             // Skill packs (2026-11-26, Toaf's): a release may be just .sp4 files and a modinfo.ini, no archive. They're
@@ -1055,7 +1134,7 @@ namespace modsync
                     if (!Exists(storeDir + L"\\" + Wide(e.id) + L"\\" + Wide(SafeName(l->tag)) + L".zip") &&
                         !Exists(storeDir + L"\\" + Wide(e.id) + L"\\" + Wide(SafeName(l->tag)) + L".7z"))
                     {
-                        bool catalogs = !e.url.empty() && e.tag == l->tag; // the catalog names that release: no API lookup
+                        bool catalogs = !e.url.empty() && e.tag == l->tag; // the catalog names that release: no lookup
                         if (catalogs) r = CatalogRelease(e);
                         if ((!catalogs && !LookUpRelease(e, l->tag, r, why, answered)) || (r.url.rfind("files:", 0) != 0 && r.sha.rfind(l->sha, 0) != 0) || !Download(e, r, storeDir + L"\\" + Wide(e.id), why))
                         {
@@ -1068,11 +1147,11 @@ namespace modsync
                 }
                 if (!enabledSet.count(e.id)) continue;
                 // At every start: the newest tag from GitHub's website (free). The same tag as the release known already:
-                // that one, without the API. A new tag (or none known): the API, for its file and sha256. The website
+                // that one. A new tag (or none known): looked up for its file and sha256 (LookUpRelease). The website
                 // not reached: the release known already, if any. (A 6-hour cache before 2026-11-21 left new releases
                 // unseen for hours; the API's "not modified" answers count against its 60 an hour without a login.)
                 // First the catalog's own release fields (kept current by the GitHub Action every 5 minutes): no lookup
-                // at all. Lines without them (not filled in yet) use the website / API below.
+                // at all. Lines without them (not filled in yet) are looked up below.
                 Release r;
                 auto cached = releases.find(e.id);
                 bool fromCatalog = !e.url.empty();
@@ -1109,7 +1188,7 @@ namespace modsync
                     releases[e.id] = r;
                     changed = true;
                 }
-                else if (!e.url.empty()) // the API didn't answer (its hourly limit): the catalog's release meanwhile
+                else if (!e.url.empty()) // GitHub didn't answer: the catalog's release meanwhile
                 {
                     log(L"mods: %S: %S - using the catalog's release (%S)", e.id.c_str(), why.c_str(), e.tag.c_str());
                     r = CatalogRelease(e);
