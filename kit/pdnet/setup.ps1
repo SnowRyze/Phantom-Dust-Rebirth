@@ -19,6 +19,21 @@ function Ask([string]$question) {
 function Done { if (-not $NoPause) { Ask 'Press Enter to close' | Out-Null } }
 function Fail($msg) { Write-Host "`nERROR: $msg" -ForegroundColor Red; Done; exit 1 }
 
+# Setup.bat double-clicked inside the zip (without unzipping): Windows unpacks the whole zip to a new folder in Temp
+# (Temp\<guid>_PhantomDust-Rebirth-...zip.xxx) and runs it there. Everything set up fine, but the startup entry then
+# pointed into that folder, which Windows cleans up later, so pdnet stopped loading until Setup.bat was run again
+# (BrokenYozeff, Stable 17, 2026-12-06: each run's pdnet from a different Temp folder). Same for 7-Zip / WinRAR's temp.
+function FullPath([string]$p) { try { (Get-Item -LiteralPath $p -ErrorAction Stop).FullName.TrimEnd('\') } catch { $p.TrimEnd('\') } }
+$kitFull = FullPath $kit
+$inTemp = @($env:TEMP, $env:TMP, [IO.Path]::GetTempPath()) | Where-Object { $_ } | ForEach-Object { FullPath $_ } |
+    Where-Object { $kitFull.StartsWith($_ + '\', [StringComparison]::OrdinalIgnoreCase) }
+if ($inTemp -or $kitFull -match '\.zip\.[0-9a-f]+\\') {
+    Fail ("Setup.bat is running from inside the zip (Windows unpacked it to a temporary folder:`n  $kitFull`n" +
+          "That folder gets deleted, and Rebirth would stop working.`n`n" +
+          "Right-click the zip > Extract All..., pick a folder that stays put (for example Documents\PhantomDust-Rebirth),`n" +
+          "then open that folder and double-click Setup.bat there.")
+}
+
 foreach ($f in 'pdlaunch.exe', 'pdnet.dll', 'EOSSDK-Win64-Shipping.dll', 'pdnet.ini') {
     if (-not (Test-Path "$kit\$f")) { Fail "The kit is incomplete: $f is missing from $kit. Unzip the whole kit (Setup.bat and the pdnet folder) and run Setup.bat again." }
 }

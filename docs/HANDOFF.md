@@ -108,6 +108,8 @@ Ideas, not planned (notes in the change log and reference notes):
 
 ## December 2026
 
+Rebirth stops loading after a while, Setup.bat needed again (BrokenYozeff, Stable 17.0.7, 2026-12-06; SnowGPT on Discord): every run of the log loaded pdnet from a different C:Users...AppDataLocalTemp<guid>_PhantomDust-Rebirth-Stable-17-PC.zip.xxx folder. Setup.bat was double-clicked inside the zip; Windows unpacks the whole zip to Temp and runs it there, so setup works, but the Run entry points into a folder Windows cleans up. setup.ps1 now stops at once when the kit is in a temp folder (TEMP / TMP / GetTempPath, or a path with .zip.<hex>) and says to Extract All to a folder that stays put. Only new kit zips carry it (the Stable 17 kit on GitHub is unchanged); players already set up from Temp still break when it is cleaned. Not tried with a real zip.
+
 Test Arsenal crash from the story's Lab (Melody, Stable 17, 2026-12-08; twice, map 17 and map 3): they opened the Arsenal Lab from the town's menu (menu 45 from 1, game mode 0x1404bc9d4 = 0, game state 6) and picked Test Arsenal; the battle crashed placing the players (FUN_14024e190 -> FUN_1401646d0, spawn point 1 / 2 read from a null table: reading 0x50 / 0xa0). Every working Test Arsenal in the logs (cardinalgate_ 244, beebo 44, Snowbo 30) started from the multiplayer menu's Lab (game mode 2); the skill preview before it doesn't matter. Test Arsenal is now left out of the Lab opened from menu 1 (g_labFromStory, TestItemWanted). Stable 17.0.9 checked the game mode instead, but that is 0 in both Labs until a battle starts (the 2 in the logs is set by Test Arsenal's own start), so it vanished from the multiplayer Lab too; Stable 17.0.10 corrected it. Not tried in game.
 
 ## November 2026
