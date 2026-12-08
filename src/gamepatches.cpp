@@ -1946,6 +1946,8 @@ namespace pdnet::gamepatches
         CapsulePoints g_capsules;
         OrbEntry g_capsuleOrbs[2]{};
         ULONGLONG g_capsuleSeen = 0;
+        void ResetCapsuleRules(); // (below)
+        void NameHandRecord(bool capsule);
 
         bool CapsuleBattle()
         {
@@ -1954,9 +1956,9 @@ namespace pdnet::gamepatches
             return (mode == 4 || mode == 5) && rulesets::Capsule(read(0x1405277b4), read(0x1404bc5dc));
         }
 
-        bool Ground(const Vec3& at, Vec3& out)
+        bool Ground(const Vec3& at, Vec3& out, float above = 60.0f)
         {
-            Vec3 top{ at.x, at.y + 60.0f, at.z }, bottom{ at.x, at.y - 300.0f, at.z };
+            Vec3 top{ at.x, at.y + above, at.z }, bottom{ at.x, at.y - 300.0f, at.z };
             // The first argument is a float (the callers pass the top's height).
             auto cast = reinterpret_cast<int64_t (*)(float, Vec3*, Vec3*, Vec3*)>(At(0x140164330));
             return static_cast<int32_t>(cast(top.y, &out, &top, &bottom)) != 0;
@@ -2002,16 +2004,17 @@ namespace pdnet::gamepatches
             }
             for (const Vec3& s : spawns) farthest = (std::max)(farthest, Apart(s, middle));
             float line = atan2f(teamMiddle[0].z - teamMiddle[1].z, teamMiddle[0].x - teamMiddle[1].x);
-            constexpr float kTurns[] = { 0, 20, -20, 40, -40, 60, -60 };
-            constexpr struct { float spawn, orb, height; } kClear[] = { { 80, 40, 60 }, { 50, 25, 120 }, { 25, 15, 1000 } };
+            // Far out comes first: every turn at one distance is tried before a shorter one, and the looser clearance before
+            // anything under 0.8 of the farthest spawn (Experimental 250 stayed on the line and ended up at half of it).
+            constexpr float kTurns[] = { 0, 10, -10, 20, -20, 30, -30, 40, -40, 50, -50, 60, -60 };
+            constexpr struct { float spawn, orb, height; int from, to; } kTries[] = {
+                { 80, 40, 60, 22, 16 }, { 50, 25, 120, 22, 16 }, { 80, 40, 60, 15, 10 }, { 50, 25, 120, 15, 10 }, { 25, 15, 1000, 22, 10 } };
             float usedTurn = 0, usedReach = 0;
-            for (const auto& clear : kClear)
-            {
-                for (float turn : kTurns)
-                {
-                    for (int tenth = 11; tenth >= 5 && !c.ready; --tenth)
+            for (const auto& clear : kTries)
+                for (int step = clear.from; step >= clear.to && !c.ready; --step)
+                    for (float turn : kTurns)
                     {
-                        float angle = line + turn * 3.14159265f / 180.0f, reach = farthest * tenth / 10.0f;
+                        float angle = line + turn * 3.14159265f / 180.0f, reach = farthest * step / 20.0f;
                         bool good = true;
                         for (int t = 0; t < 2 && good; ++t)
                         {
@@ -2025,11 +2028,8 @@ namespace pdnet::gamepatches
                         c.ready = true;
                         usedTurn = turn;
                         usedReach = reach;
+                        break;
                     }
-                    if (c.ready) break;
-                }
-                if (c.ready) break;
-            }
             static ULONGLONG told = 0;
             if (!c.ready)
             {
@@ -2041,8 +2041,279 @@ namespace pdnet::gamepatches
                 return;
             }
             g_capsules = c;
+            ResetCapsuleRules();
+            NameHandRecord(true);
             Log(L"capsule: team %d's at (%.0f, %.0f, %.0f), team %d's at (%.0f, %.0f, %.0f); spawns' middle (%.0f, %.0f, %.0f), up to %.0f out; capsules %.0f out, turned %.0f",
                 c.team[0], c.at[0].x, c.at[0].y, c.at[0].z, c.team[1], c.at[1].x, c.at[1].y, c.at[1].z, middle.x, middle.y, middle.z, farthest, usedReach, usedTurn);
+        }
+
+        // ---- Taking, dropping, returning and capturing ----
+        // One PC decides for everyone: the one that runs the lowest player in the match (object +0x34: run here). The others
+        // ask it (CapsuleAsk) and take its state (CapsuleState), which it sends on every change and 4 times a second, so a
+        // lost packet is made good by the next; asks repeat until the state answers. A capsule's `change` counts its moves:
+        // an ask about an older one is ignored. If the deciding player leaves, the next one carries on from the same state.
+        // In the carrier's hand the capsule is the game's own body record (FUN_140261cb0, Tag Team's body pickup, owner -1):
+        // the pressed slot's skill goes to the discards as for a body. pdnet keeps that slot's button from the game
+        // (the block table at 0x1404bbd70, 9 ints a player) so nothing is cast from it or picked up over it.
+        enum : uint8_t { kAtHome, kCarried, kDropped };
+        enum : uint8_t { kAskTake = 1, kAskDrop, kAskReturn, kAskCapture };
+#pragma pack(push, 1)
+        struct CapsuleNow { uint8_t state, carrier, hand; uint16_t change; Vec3 at; };
+        struct CapsuleState { char magic[4]; uint8_t kind, from; uint32_t count; uint8_t score[2]; CapsuleNow capsule[2]; };
+        struct CapsuleAsk { char magic[4]; uint8_t kind, from, what, capsule, hand; uint16_t change; Vec3 at; };
+#pragma pack(pop)
+        constexpr float kTouch = 15.0f;     // the game's own reach for orbs and bodies
+        constexpr float kHomeReach = 30.0f; // how near its own capsule point a carrier can capture
+        constexpr float kOrbHeight = 9.0f;  // the game's orbs float this far over the ground
+        CapsuleState g_capsuleNow{};
+        CapsuleAsk g_capsuleAsk{};          // this player's ask in progress (what 0: none)
+        ULONGLONG g_askUntil = 0, g_askSent = 0, g_stateSent = 0;
+        int g_capsuleHand = -1;             // this player's slot with a capsule in it
+        std::mutex g_capsulePacketLock;
+        std::vector<CapsuleState> g_statesIn;
+        std::vector<CapsuleAsk> g_asksIn;
+        uint8_t* g_handName = nullptr;      // what the HUD calls the body record: PLAYER, or CAPSULE in this mode
+
+        uint8_t* CapsulePlayer(int slot)
+        {
+            uint8_t* player = slot >= 0 && slot < 4 ? *reinterpret_cast<uint8_t**>(At(0x1404bc9d8) + slot * 8) : nullptr;
+            return player && *reinterpret_cast<int32_t*>(player + 0x10) == 0 ? player : nullptr;
+        }
+        int32_t& PlayerInt(uint8_t* player, int offset) { return *reinterpret_cast<int32_t*>(player + offset); }
+        int TeamIndex(uint8_t* player)
+        {
+            int team = PlayerInt(player, 0x1c);
+            return team == g_capsules.team[0] ? 0 : team == g_capsules.team[1] ? 1 : -1;
+        }
+        int DecidingSlot()
+        {
+            for (int slot = 0; slot < 4; ++slot) if (CapsulePlayer(slot)) return slot;
+            return -1;
+        }
+        bool Deciding()
+        {
+            uint8_t* player = CapsulePlayer(DecidingSlot());
+            return player && PlayerInt(player, 0x34) != 0;
+        }
+        bool Fighting() { return *reinterpret_cast<volatile int32_t*>(At(0x1404bc950)) == 6; }
+        float Distance(const Vec3& a, const Vec3& b) { return sqrtf((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z)); }
+        void CapsuleSound(int id, Vec3* at) { reinterpret_cast<void (*)(int, int, int, int, int64_t, Vec3*)>(At(0x140276330))(0, id, id, 0x1000, 0x1000, at); }
+
+        void NameHandRecord(bool capsule)
+        {
+            static const std::vector<uint8_t> kPlayer{ 'P', 'L', 'A', 'Y', 'E', 'R', 0, 0 }, kCapsule{ 'C', 'A', 'P', 'S', 'U', 'L', 'E', 0 };
+            if (g_handName && (*g_handName == 'C') != capsule) Write(g_handName, capsule ? kCapsule : kPlayer);
+        }
+
+        void ResetCapsuleRules()
+        {
+            g_capsuleNow = {};
+            g_capsuleNow.capsule[0].at = g_capsules.at[0];
+            g_capsuleNow.capsule[1].at = g_capsules.at[1];
+            g_capsuleAsk = {};
+            g_capsuleHand = -1;
+            g_stateSent = 0;
+            std::lock_guard guard(g_capsulePacketLock);
+            g_statesIn.clear();
+            g_asksIn.clear();
+        }
+
+        void MoveCapsule(int t, uint8_t state, int carrier, int hand, const Vec3& at)
+        {
+            CapsuleNow& c = g_capsuleNow.capsule[t];
+            c.state = state;
+            c.carrier = static_cast<uint8_t>(carrier);
+            c.hand = static_cast<uint8_t>(hand);
+            c.at = at;
+            ++c.change;
+            ++g_capsuleNow.count;
+            g_stateSent = 0; // send now
+        }
+
+        // On the deciding PC only.
+        void DecideAsk(const CapsuleAsk& ask)
+        {
+            uint8_t* player = CapsulePlayer(ask.from);
+            if (!player || ask.capsule > 1 || ask.hand > 3) return;
+            int t = ask.capsule, team = TeamIndex(player);
+            const CapsuleNow c = g_capsuleNow.capsule[t];
+            if (team < 0 || ask.change != c.change) return;
+            bool carrier = c.state == kCarried && c.carrier == ask.from;
+            if (ask.what == kAskTake && team != t && c.state != kCarried)
+            {
+                MoveCapsule(t, kCarried, ask.from, ask.hand, c.at);
+                Log(L"capsule: player %d took team %d's capsule (hand slot %d)", ask.from, g_capsules.team[t], ask.hand);
+            }
+            else if (ask.what == kAskDrop && carrier)
+            {
+                Vec3 ground;
+                // From just over the body, not from a ledge above it; under the height that defeats players (0x140530070) is off the stage.
+                bool lies = std::isfinite(ask.at.x + ask.at.y + ask.at.z) && Ground(ask.at, ground, 10.0f) && ground.y > *reinterpret_cast<float*>(At(0x140530070));
+                if (lies) MoveCapsule(t, kDropped, 0xff, 0, ground);
+                else MoveCapsule(t, kAtHome, 0xff, 0, g_capsules.at[t]);
+                Log(L"capsule: player %d dropped team %d's capsule %s", ask.from, g_capsules.team[t], lies ? L"where they fell" : L"off the stage - back home");
+            }
+            else if (ask.what == kAskReturn && team == t && c.state == kDropped)
+            {
+                MoveCapsule(t, kAtHome, 0xff, 0, g_capsules.at[t]);
+                Log(L"capsule: player %d returned their own team %d's capsule", ask.from, g_capsules.team[t]);
+            }
+            else if (ask.what == kAskCapture && carrier && team != t && g_capsuleNow.capsule[team].state == kAtHome)
+            {
+                ++g_capsuleNow.score[team];
+                MoveCapsule(t, kAtHome, 0xff, 0, g_capsules.at[t]);
+                Log(L"capsule: player %d captured team %d's capsule - captures %d : %d", ask.from, g_capsules.team[t], g_capsuleNow.score[0], g_capsuleNow.score[1]);
+            }
+        }
+
+        template <class T> std::vector<uint8_t> CapsuleBytes(const T& packet)
+        {
+            auto p = reinterpret_cast<const uint8_t*>(&packet);
+            return { p, p + sizeof(T) };
+        }
+
+        void Ask(uint8_t* me, uint8_t what, int t, int hand)
+        {
+            uint16_t change = g_capsuleNow.capsule[t].change;
+            if (g_capsuleAsk.what == what && g_capsuleAsk.capsule == t && g_capsuleAsk.change == change) return; // already asking
+            g_capsuleAsk = { { 'P', 'D', 'C', 'C' }, 2, static_cast<uint8_t>(PlayerInt(me, 0x14)), what, static_cast<uint8_t>(t), static_cast<uint8_t>(hand), change,
+                             *reinterpret_cast<Vec3*>(me + 0x12e40) };
+            g_askUntil = GetTickCount64() + (what == kAskDrop ? 60000 : 1500);
+            g_askSent = 0;
+        }
+
+        void CapsuleRules(ULONGLONG now)
+        {
+            std::vector<CapsuleState> states;
+            std::vector<CapsuleAsk> asks;
+            {
+                std::lock_guard guard(g_capsulePacketLock);
+                states.swap(g_statesIn);
+                asks.swap(g_asksIn);
+            }
+            if (!Fighting()) return;
+            bool deciding = Deciding();
+            const CapsuleState before = g_capsuleNow;
+            if (g_capsuleAsk.what)
+            {
+                if (now > g_askUntil || g_capsuleAsk.change != g_capsuleNow.capsule[g_capsuleAsk.capsule].change) g_capsuleAsk.what = 0;
+                else if (deciding) { DecideAsk(g_capsuleAsk); g_capsuleAsk.what = 0; }
+                else if (now - g_askSent >= 100) { g_askSent = now; p2p::SendCapsule(CapsuleBytes(g_capsuleAsk)); }
+            }
+            if (deciding)
+            {
+                for (const CapsuleAsk& ask : asks) DecideAsk(ask);
+                for (int t = 0; t < 2; ++t)
+                    if (g_capsuleNow.capsule[t].state == kCarried && !CapsulePlayer(g_capsuleNow.capsule[t].carrier))
+                    {
+                        MoveCapsule(t, kAtHome, 0xff, 0, g_capsules.at[t]);
+                        Log(L"capsule: team %d's carrier left - back home", g_capsules.team[t]);
+                    }
+                if (now - g_stateSent >= 250)
+                {
+                    g_stateSent = now;
+                    memcpy(g_capsuleNow.magic, "PDCC", 4);
+                    g_capsuleNow.kind = 1;
+                    g_capsuleNow.from = static_cast<uint8_t>(DecidingSlot());
+                    p2p::SendCapsule(CapsuleBytes(g_capsuleNow));
+                }
+            }
+            else
+            {
+                int from = DecidingSlot();
+                for (const CapsuleState& s : states)
+                    if (s.from == from && static_cast<int32_t>(s.count - g_capsuleNow.count) > 0) g_capsuleNow = s;
+            }
+            for (int t = 0; t < 2; ++t)
+            {
+                CapsuleNow c = g_capsuleNow.capsule[t];
+                if (c.change == before.capsule[t].change) continue;
+                Vec3 at = c.at;
+                CapsuleSound(c.state == kCarried ? 0x5c : 0x55, &at);
+                if (!deciding) Log(L"capsule: team %d's capsule %s (player %d), captures %d : %d", g_capsules.team[t],
+                    c.state == kCarried ? L"taken" : c.state == kDropped ? L"dropped" : L"home", c.state == kCarried ? c.carrier : -1, g_capsuleNow.score[0], g_capsuleNow.score[1]);
+            }
+        }
+
+        int BodyRecord() { return *reinterpret_cast<int32_t*>(*reinterpret_cast<uint8_t**>(At(0x1404bdc40)) + 4) - 1; }
+        int32_t* HandSlot(uint8_t* player, int hand) { return reinterpret_cast<int32_t*>(player + 0x388 + hand * 0x50); }
+        void HandChanged(int32_t* slot) { *reinterpret_cast<int32_t*>(*reinterpret_cast<uint8_t**>(slot + 10) + 0x340) = 1; }
+
+        // The player's buttons (FUN_1402517c0, called each frame at 0x14024f148): pick-ups and casts.
+        void HookedPlayerButtons(uint8_t* me)
+        {
+            auto buttons = reinterpret_cast<void (*)(uint8_t*)>(At(0x1402517c0));
+            int local = *reinterpret_cast<volatile int32_t*>(At(0x1404bbe00));
+            if (!g_capsules.ready || !CapsuleBattle() || PlayerInt(me, 0x30) == 0 || PlayerInt(me, 0x14) != local || local < 0 || local > 3) return buttons(me);
+            int team = TeamIndex(me);
+            if (team < 0) return buttons(me);
+            int theirs = 1 - team;
+            const CapsuleNow enemy = g_capsuleNow.capsule[theirs], own = g_capsuleNow.capsule[team];
+            bool carrying = enemy.state == kCarried && enemy.carrier == local && enemy.hand < 4;
+
+            // The hand follows the state.
+            if (g_capsuleHand >= 0 && (!carrying || enemy.hand != g_capsuleHand))
+            {
+                int32_t* slot = HandSlot(me, g_capsuleHand);
+                if (slot[0xc] == BodyRecord() && slot[0xf] == -1)
+                {
+                    slot[2] = 0;
+                    slot[0xc] = 0;
+                    HandChanged(slot);
+                }
+                g_capsuleHand = -1;
+            }
+            // Down (0xf, 0x11 sliding, 0x12 lying, 0x13 getting up) or defeated.
+            int action = PlayerInt(me, 0x12f04);
+            bool down = PlayerInt(me, 0x20) == 0 || PlayerInt(me, 0x24) == 0 || action == 0xf || (action >= 0x11 && action <= 0x13);
+            if (carrying)
+            {
+                int32_t* slot = HandSlot(me, enemy.hand);
+                bool body = slot[0xf] != -1 || slot[0x10] != -1;
+                if (down || body) Ask(me, kAskDrop, theirs, enemy.hand);
+                else if (slot[2] == 0 || slot[0xc] != BodyRecord()) // new, or a skill's effect changed the slot
+                {
+                    reinterpret_cast<void (*)(int32_t*, int)>(At(0x140261cb0))(slot, -1);
+                    HandChanged(slot);
+                }
+                if (!body) g_capsuleHand = enemy.hand;
+            }
+
+            auto& queued = PlayerInt(me, 0x61f4); // a cast waiting for its moment, by slot
+            int32_t* blocked = reinterpret_cast<int32_t*>(At(0x1404bbd70)) + local * 9;
+            int32_t kept[4];
+            memcpy(kept, blocked, sizeof(kept));
+            const Vec3& at = *reinterpret_cast<Vec3*>(me + 0x12e40);
+            if (Fighting() && !down)
+            {
+                if (own.state == kDropped && Distance(at, own.at) < kTouch) Ask(me, kAskReturn, team, 0);
+                bool near_ = !carrying && enemy.state != kCarried && Distance(at, enemy.at) < kTouch;
+                bool free = (action & 0xfffffff6) == 0 && action != 9; // as the game's own pick-ups
+                auto pressed = reinterpret_cast<bool (*)(uint8_t*, int)>(At(0x140256920));
+                auto effect = [me](int id) { return reinterpret_cast<int (*)(uint8_t*, int)>(At(0x14024d4d0))(me + 0x40, id) != 0; };
+                for (int hand = 0; hand < 4; ++hand)
+                {
+                    bool holds = carrying && hand == enemy.hand;
+                    if ((!holds && !(near_ && free)) || !pressed(me + 0x14248, hand)) continue;
+                    int32_t* slot = HandSlot(me, hand);
+                    if (holds)
+                    {
+                        if (free && own.state == kAtHome && Distance(at, g_capsules.at[team]) < kHomeReach) Ask(me, kAskCapture, theirs, hand);
+                        else CapsuleSound(2, nullptr); // the game's refusal
+                    }
+                    else if (effect(5) || effect(0xc) || effect(hand + 0xd) || slot[0xf] != -1 || slot[0x10] != -1) CapsuleSound(2, nullptr);
+                    else Ask(me, kAskTake, theirs, hand);
+                    blocked[hand] = 1; // this press is used up
+                    break;
+                }
+            }
+            if (carrying)
+            {
+                blocked[enemy.hand] = 1;
+                if (queued == enemy.hand) queued = -1;
+            }
+            buttons(me);
+            memcpy(blocked, kept, sizeof(kept));
         }
 
         // Still the object made for this entry (and not memory the game has since used for something else).
@@ -2066,6 +2337,7 @@ namespace pdnet::gamepatches
                 FindCapsulePoints();
             }
             if (!g_capsules.ready) return;
+            CapsuleRules(now);
             int local = *reinterpret_cast<volatile int32_t*>(At(0x1404bbe00));
             uint8_t* me = local >= 0 && local < 4 ? *reinterpret_cast<uint8_t**>(At(0x1404bc9d8) + local * 8) : nullptr;
             for (int t = 0; t < 2; ++t)
@@ -2073,10 +2345,11 @@ namespace pdnet::gamepatches
                 OrbEntry& e = g_capsuleOrbs[t];
                 bool mine = me && *reinterpret_cast<int32_t*>(me + 0x1c) == g_capsules.team[t];
                 e.slot = mine ? local : g_capsules.first[t]; // drawn as this player's own, or as someone else's
-                e.at = g_capsules.at[t];
+                e.at = g_capsuleNow.capsule[t].at;
+                e.at.y += kOrbHeight;
+                e.state = g_capsuleNow.capsule[t].state == kCarried ? 3 : 2; // 3: gone, not drawn
                 if (CapsuleObject(e)) continue;
                 e.orb = t;
-                e.state = 2;
                 e.timer = 0;
                 e.timerLength = 0x1a4;
                 e.skill = 0;
@@ -2109,6 +2382,7 @@ namespace pdnet::gamepatches
                 e.object = nullptr;
             }
             g_capsules.ready = false;
+            NameHandRecord(false);
             reinterpret_cast<void (*)()>(At(0x14014f5a0))();
         }
 
@@ -2121,6 +2395,17 @@ namespace pdnet::gamepatches
                 && HookCall(0x14012c3f7, 0x14014f4e0, reinterpret_cast<void*>(&HookedOrbDraw))
                 && HookCall(0x14012bdd0, 0x14014f320, reinterpret_cast<void*>(&HookedOrbUpdate));
             Log(L"gamepatch: Capture the Capsule's capsules on the field %s", ok ? L"hooked" : L"NOT hooked");
+            ok = ok && HookCall(0x14024f148, 0x1402517c0, reinterpret_cast<void*>(&HookedPlayerButtons));
+            Log(L"gamepatch: Capture the Capsule's pick-ups %s", ok ? L"hooked" : L"NOT hooked");
+            // The hand's name for the body record: lea rdx, "PLAYER" in the HUD (FUN_140151f90).
+            uint8_t* lea = At(0x140152705);
+            if (ok && memcmp(lea, "\x48\x8d\x15\x68\xe2\x19\x00", 7) == 0)
+                if (uint8_t* name = CodeCave(16); name && Write(name, { 'P', 'L', 'A', 'Y', 'E', 'R', 0, 0 }))
+                {
+                    std::vector<uint8_t> to = { 0x48, 0x8d, 0x15 };
+                    Put32(to, Rel32(lea + 7, name));
+                    if (Write(lea, to)) g_handName = name;
+                }
         }
 
         // The shop's Online Store item (multiplayer only; Xbox store, dead without Xbox Live) becomes Max Credits &
@@ -10071,6 +10356,13 @@ namespace pdnet::gamepatches
         std::lock_guard guard(lock);
         if (!done && PatchCreateFile2()) done = true;
         return done;
+    }
+
+    void CapsulePacket(const uint8_t* data, size_t size)
+    {
+        std::lock_guard guard(g_capsulePacketLock);
+        if (size == sizeof(CapsuleState) && data[4] == 1 && g_statesIn.size() < 64) memcpy(&g_statesIn.emplace_back(), data, size);
+        else if (size == sizeof(CapsuleAsk) && data[4] == 2 && g_asksIn.size() < 64) memcpy(&g_asksIn.emplace_back(), data, size);
     }
 
     bool HookCall(uint64_t siteAddress, uint64_t target, void* hook)

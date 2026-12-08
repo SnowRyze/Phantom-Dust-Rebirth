@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "p2p.h"
 #include "film.h"
+#include "gamepatches.h"
 #include "config.h"
 #include "eos.h"
 #include "log.h"
@@ -19,6 +20,7 @@ namespace pdnet::p2p
     uint16_t OpenLink(const std::string&, bool) { return 0; }
     void CloseLink(const std::string&) {}
     void SendLook(int, float) {}
+    void SendCapsule(const std::vector<uint8_t>&) {}
     bool HasLink(const std::string&) { return false; }
     void DropAll(const char*) {}
 }
@@ -756,6 +758,7 @@ namespace pdnet::p2p
                         memcpy(&v, buf + 5, 2);
                         film::Look(buf[4], v / 30000.0f);
                     }
+                    else if (bytes > 4 && memcmp(buf, "PDCC", 4) == 0) gamepatches::CapsulePacket(buf, bytes);
                     continue;
                 }
 
@@ -1037,6 +1040,16 @@ namespace pdnet::p2p
     {
         int16_t v = static_cast<int16_t>((std::max)(-1.0f, (std::min)(1.0f, tilt)) * 30000.0f);
         std::vector<uint8_t> data{ 'P', 'D', 'L', 'K', static_cast<uint8_t>(slot), static_cast<uint8_t>(v & 0xff), static_cast<uint8_t>((v >> 8) & 0xff) };
+        std::vector<std::string> peers;
+        {
+            std::lock_guard guard(g_lock);
+            for (auto& [peer, link] : g_links) peers.push_back(peer);
+        }
+        for (auto& peer : peers) Queue({ peer, kLook, data });
+    }
+
+    void SendCapsule(const std::vector<uint8_t>& data)
+    {
         std::vector<std::string> peers;
         {
             std::lock_guard guard(g_lock);

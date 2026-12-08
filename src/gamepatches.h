@@ -8,6 +8,9 @@ namespace pdnet::gamepatches
 {
     void Apply();
 
+    // A Capture the Capsule message from another player (p2p::SendCapsule); any thread.
+    void CapsulePacket(const uint8_t* data, size_t size);
+
     // Sends a call in the game's code at `site` (a 5-byte call or jump to `target`, both Ghidra addresses) to `hook` instead.
     // False, with nothing changed, if the code there isn't that call.
     bool HookCall(uint64_t site, uint64_t target, void* hook);
