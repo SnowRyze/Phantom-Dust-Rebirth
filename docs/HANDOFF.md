@@ -106,6 +106,10 @@ Ideas, not planned (notes in the change log and reference notes):
 
 # Change log (newest first)
 
+## December 2026
+
+Test Arsenal crash from the story's Lab (Melody, Stable 17, 2026-12-08; twice, map 17 and map 3): they opened the Arsenal Lab from the town's menu (menu 45 from 1, game mode 0x1404bc9d4 = 0, game state 6) and picked Test Arsenal; the battle crashed placing the players (FUN_14024e190 -> FUN_1401646d0, spawn point 1 / 2 read from a null table: reading 0x50 / 0xa0). Every working Test Arsenal in the logs (cardinalgate_ 244, beebo 44, Snowbo 30) started from the multiplayer menu's Lab (game mode 2); the skill preview before it doesn't matter. Test Arsenal is now left out of the Lab when the game mode is 0 (TestItemWanted). Not tried in game.
+
 ## November 2026
 
 Modded lobbies can be Rated (2026-12-04, Experimental 239 and Stable 17.0.8 (build 219, update zip only, stable 35b2703; applied by hand, the stable code had no Custom Settings), at the user's word). Gameplay mods used to force a lobby Unrated in three places: mpsd.cpp set doc.rated = 0 when hosting with PD_MODS and again whenever the search handle was pushed, and ApplyRating in gamepatches.cpp skipped the rating change when mods::InUse(). All three are gone, so the lobby's Rating option decides, as for a lobby without mods. SESSION INFO reads "(Rated, 2 mods)" / "(Unrated, 2 mods)". Lobby Custom Settings still make a match Unrated. docs/MOD_LOADER_CODE.md updated; docs/CONCEPTUAL.md (the old plan) left as it was.
