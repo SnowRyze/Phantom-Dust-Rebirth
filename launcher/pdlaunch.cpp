@@ -973,10 +973,12 @@ namespace
     // pdnet\update\backup\ (put back if the swap fails) and swaps the files in; after a good swap pdnet\update\ is deleted. eos.ini and pdnet.ini are never touched. A pdnet.dll that doesn't
     // match kit-version.txt (a test build installed by hand) is left alone too.
 
-    // GET https://<host><path> into `body`; false if it failed or wasn't 200.
-    bool HttpsGet(const wchar_t* host, const std::wstring& path, std::string& body, DWORD timeoutMs)
+    // GET https://<host><path> into `body`; false if it failed or wasn't 200. answer (if given): the HTTP status, 0 when
+    // there was no answer at all.
+    bool HttpsGet(const wchar_t* host, const std::wstring& path, std::string& body, DWORD timeoutMs, DWORD* answer = nullptr)
     {
         bool ok = false;
+        if (answer) *answer = 0;
         HINTERNET session = WinHttpOpen(L"pdlaunch-updater", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0);
         if (session) WinHttpSetTimeouts(session, timeoutMs, timeoutMs, timeoutMs, timeoutMs);
         HINTERNET connect = session ? WinHttpConnect(session, host, INTERNET_DEFAULT_HTTPS_PORT, 0) : nullptr;
@@ -989,6 +991,7 @@ namespace
             char buf[65536];
             for (DWORD got = 0; WinHttpReadData(request, buf, sizeof(buf), &got) && got;) body.append(buf, got);
             ok = status == 200;
+            if (answer) *answer = status;
         }
         if (request) WinHttpCloseHandle(request);
         if (connect) WinHttpCloseHandle(connect);
@@ -1150,6 +1153,50 @@ namespace
     // launcher's work (PDPL, for one) happens on the start that installed it, not only from the next.
     bool g_launcherReplaced = false;
 
+    // The channel's newest release without GitHub's API, which allows 60 lookups an hour for each internet address (shared
+    // by everyone behind it) while every update check takes one for each 100 releases: Nui's checks were refused at almost
+    // every start (2026-12-07 to 12-09). github.com's own pages have no such limit: the repository's tags as git reads them
+    // (one request, every tag), then the newest tag's release page, whose notes have the "sha256 pdnet-update-<N>.zip <hex>"
+    // line. A tag without that line (its release isn't out yet) is passed over for the one before it.
+    bool NewestFromWebsite(const std::wstring& repo, const std::string& tagStart, const std::string& assetStart, int& build, std::string& url, std::string& sha)
+    {
+        std::string refs;
+        if (!HttpsGet(L"github.com", L"/" + repo + L".git/info/refs?service=git-upload-pack", refs, 4000)) return false;
+        std::vector<std::pair<std::vector<int>, std::string>> tags; // the version's numbers (17.0.11 is after 17.0.9), the tag
+        const std::string key = "refs/tags/" + tagStart;
+        for (size_t at = refs.find(key); at != std::string::npos; at = refs.find(key, at + 1))
+        {
+            size_t from = at + key.size(), end = refs.find_first_not_of("0123456789.", from);
+            if (end == std::string::npos || end == from || refs[end] != '\n') continue; // not a version, or a tag's "^{}" line
+            std::vector<int> version(1, 0);
+            for (size_t i = from; i < end; ++i)
+            {
+                if (refs[i] == '.') version.push_back(0);
+                else version.back() = version.back() * 10 + (refs[i] - '0');
+            }
+            tags.emplace_back(std::move(version), tagStart + refs.substr(from, end - from));
+        }
+        std::sort(tags.rbegin(), tags.rend());
+        for (size_t i = 0; i < tags.size() && i < 4; ++i)
+        {
+            const std::string& tag = tags[i].second;
+            std::string page;
+            if (!HttpsGet(L"github.com", L"/" + repo + L"/releases/tag/" + std::wstring(tag.begin(), tag.end()), page, 4000)) continue;
+            const std::string line = "sha256 " + assetStart;
+            size_t at = page.find(line);
+            if (at == std::string::npos) continue;
+            size_t number = at + line.size(), end = page.find_first_not_of("0123456789", number);
+            if (end == std::string::npos || end == number || page.compare(end, 5, ".zip ") != 0) continue;
+            std::string hash = page.substr(end + 5, 64);
+            if (hash.size() != 64 || hash.find_first_not_of("0123456789abcdef") != std::string::npos) continue;
+            build = atoi(page.substr(number, end - number).c_str());
+            sha = hash;
+            url = "https://github.com/" + std::string(repo.begin(), repo.end()) + "/releases/download/" + tag + "/" + assetStart + std::to_string(build) + ".zip";
+            return true;
+        }
+        return false;
+    }
+
     void CheckForUpdate()
     {
         ClearOldUpdate();
@@ -1196,14 +1243,20 @@ namespace
         // below 100 older releases, and Experimental kits (which read only the first page) never saw it (the user,
         // 2026-12-02). Earlier, with 30 a page, stable-10 had dropped off the list the same way.
         std::string json;
+        int siteBuild = 0;
+        std::string siteUrl, siteSha; // from the website, when the API didn't give every page
         for (int page = 1; page <= 5; ++page)
         {
             std::string more;
-            if (!HttpsGet(L"api.github.com", L"/repos/" + repo + L"/releases?per_page=100&page=" + std::to_wstring(page), more, 4000))
+            DWORD answer = 0;
+            if (!HttpsGet(L"api.github.com", L"/repos/" + repo + L"/releases?per_page=100&page=" + std::to_wstring(page), more, 4000, &answer))
             {
-                if (page > 1) break; // what was read so far still counts
-                Log(L"update: GitHub not reached - not checked");
-                return;
+                std::wstring why = answer == 403 || answer == 429 ? L"refused the lookup (" + std::to_wstring(answer) + L", most likely its 60 an hour for this internet address)"
+                                 : answer ? L"answered " + std::to_wstring(answer) : std::wstring(L"not reached");
+                bool site = NewestFromWebsite(repo, tagPrefix.substr(10), assetMarker.substr(1), siteBuild, siteUrl, siteSha);
+                Log(L"update: GitHub's API %s - %s", why.c_str(), site ? L"read from its website instead" : page > 1 ? L"going by the releases read so far" : L"its website neither: not checked");
+                if (!site && page == 1) return;
+                break; // what was read so far still counts
             }
             json += more;
             if (more.find("\"tag_name\"") == std::string::npos) break; // past the last release
@@ -1232,6 +1285,8 @@ namespace
             int build = atoi(url.c_str() + name + assetMarker.size());
             if (build > best) { best = build; bestUrl = url; bestAt = q2; }
         }
+        const bool fromSite = siteBuild > best;
+        if (fromSite) { best = siteBuild; bestUrl = siteUrl; }
         // A kit of another kind than its channel (Options > Updates was switched) goes to that channel's newest build, even
         // when its build number is lower or the same: then it is that kind, with its label (the user, 2026-11-07, after
         // Public 1 switched to experimental stayed "Public 1": Experimental 133 is the same build).
@@ -1250,7 +1305,7 @@ namespace
         std::string asset = assetMarker.substr(1) + std::to_string(best) + ".zip";
         // From the same release: a Stable's asset has the same name as its Experimental's, with another kit-version.txt.
         size_t s = json.find("sha256 " + asset + " ", bestAt);
-        std::string expected = s == std::string::npos ? std::string() : json.substr(s + 8 + asset.size(), 64);
+        std::string expected = fromSite ? siteSha : s == std::string::npos ? std::string() : json.substr(s + 8 + asset.size(), 64);
         if (expected.size() != 64)
         {
             Log(L"update: build %d has no sha256 line for %S - not installed", best, asset.c_str());
