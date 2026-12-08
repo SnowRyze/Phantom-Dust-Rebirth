@@ -34,4 +34,10 @@ namespace pdnet::rulesets
     // "Standard Battle" ... "Annihilate the Odd One"; and short forms ("Standard" ... "Odd One").
     const char* RuleName(int rule);
     const char* RuleShort(int rule);
+    // Capture the Capsule (the user, 2026-12-08): a Tag Team lobby with rule 10 (KO Battle), a pair Tag Team can't
+    // otherwise have. It has no rules of its own.
+    inline bool Capsule(int gameType, int rule) { return gameType == 1 && rule == 10; }
+    // "Tag Team - Ante", or "Capture the Capsule"; short: "Tag Ante", or "Capsule".
+    std::string MatchName(int gameType, int rule);
+    std::string MatchShort(int gameType, int rule);
 }

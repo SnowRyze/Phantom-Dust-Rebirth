@@ -162,6 +162,18 @@ namespace pdnet::rulesets
         return r >= 0 && r < static_cast<int>(std::size(names)) ? names[r] : "an unknown rule";
     }
 
+    std::string MatchName(int t, int r)
+    {
+        if (Capsule(t, r)) return "Capture the Capsule";
+        return std::string(TypeName(t)) + " - " + RuleName(r);
+    }
+
+    std::string MatchShort(int t, int r)
+    {
+        if (Capsule(t, r)) return "Capsule";
+        return std::string(TypeShort(t)) + " " + RuleShort(r);
+    }
+
     const char* RuleShort(int r)
     {
         static const char* names[] = { "Standard", "Ante", "Quick", "Puny", "Heavy", "Spec Enviro", "1 School", "Highlander",

@@ -1890,6 +1890,45 @@ namespace pdnet::gamepatches
             Log(L"gamepatch: Odd One in Battle Royale %s", ok ? L"ready" : L"NOT patched");
         }
 
+        // Capture the Capsule (the user, 2026-12-08: a new game type, no rules of its own) in the Create Game Session /
+        // lobby game type picker. The game knows 3 types; Capture the Capsule is Tag Team with rule 10 (KO Battle, the
+        // respawning rule), a pair the picker never makes (Tag Team skips 1 and 10), so the lobby, its search handle and
+        // the match all carry it with no new values (rulesets::Capsule). The picker (FUN_140183010: this, type step, rule
+        // step, two other rows' steps; called at 0x140213c75) goes Battle Royale, Tag Team, Capture the Capsule,
+        // One-on-One; on Capture the Capsule the rule stays put. Its names on screen: CapsuleText.
+        using TypePickerFn = void (*)(int64_t self, int typeStep, int ruleStep, int other1, int other2);
+        void HookedTypePicker(int64_t self, int typeStep, int ruleStep, int other1, int other2)
+        {
+            auto picker = reinterpret_cast<TypePickerFn>(At(0x140183010));
+            int32_t& type = *reinterpret_cast<int32_t*>(At(0x14050d2d8));
+            int32_t& rule = *reinterpret_cast<int32_t*>(At(0x140518cf0));
+            bool capsule = rulesets::Capsule(type, rule);
+            if (typeStep != 0)
+            {
+                int pick = capsule ? 2 : type == 2 ? 3 : (std::clamp)(static_cast<int>(type), 0, 1);
+                pick = (pick + (typeStep > 0 ? 1 : 3)) % 4;
+                type = pick == 3 ? 2 : pick == 2 ? 1 : pick;
+                rule = 0;
+                picker(self, 0, 0, other1, other2); // the other rows; rule 0 suits every type
+                if (pick == 2) rule = 10;
+                return;
+            }
+            if (capsule)
+            {
+                rule = 0; // the game's picker would look for a rule other than 10 for ever
+                picker(self, 0, 0, other1, other2);
+                rule = 10;
+                return;
+            }
+            picker(self, typeStep, ruleStep, other1, other2);
+        }
+
+        void CapsuleGameType()
+        {
+            bool ok = HookCall(0x140213c75, 0x140183010, reinterpret_cast<void*>(&HookedTypePicker));
+            Log(L"gamepatch: Capture the Capsule in the game type picker %s", ok ? L"ready" : L"NOT hooked");
+        }
+
         // The shop's Online Store item (multiplayer only; Xbox store, dead without Xbox Live) becomes Max Credits &
         // Skills. Its handler calls the store routine at 0x1F04 (header, then g9 #3 with 1 starts fetching offers).
         // That routine is rewritten to push kMaxOutCode and call g9 #3, whose table entry is wrapped (HookedStoreStart)
@@ -3209,10 +3248,10 @@ namespace pdnet::gamepatches
                     sprintf_s(g_customHint[r], "Press Y (or Delete) again to delete \"%s\" for good. Move to another row to keep it.", s.name.c_str());
                     continue;
                 }
-                sprintf_s(g_customRow[r], "\a160w%s\f\a1#\a230c%s %s\f\a0#", s.name.c_str(), rulesets::TypeShort(s.gameType), rulesets::RuleShort(s.rule));
+                sprintf_s(g_customRow[r], "\a160w%s\f\a1#\a230c%s\f\a0#", s.name.c_str(), rulesets::MatchShort(s.gameType, s.rule).c_str());
                 char page[32] = "";
                 if (RulesetPages() > 1) sprintf_s(page, " Page %d of %d.", g_rulesetPage + 1, RulesetPages());
-                sprintf_s(g_customHint[r], "%s - %s. A: load it%s. Y: delete.%s", rulesets::TypeName(s.gameType), rulesets::RuleName(s.rule),
+                sprintf_s(g_customHint[r], "%s. A: load it%s. Y: delete.%s", rulesets::MatchName(s.gameType, s.rule).c_str(),
                           g_matchMine ? "" : " (lobby host only)", page);
             }
             if (g_rulesetNoticeRow >= 0 && g_rulesetNoticeRow < rows) strncpy_s(g_customHint[g_rulesetNoticeRow], g_rulesetNotice.c_str(), _TRUNCATE);
@@ -3419,7 +3458,7 @@ namespace pdnet::gamepatches
             int type = *reinterpret_cast<volatile int32_t*>(At(0x1405277b4)), rule = *reinterpret_cast<volatile int32_t*>(At(0x1405277fc));
             std::string notice = "Loaded \"" + r.name + "\".";
             if (r.gameType != type || r.rule != rule)
-                notice += std::string(" Made for ") + rulesets::TypeName(r.gameType) + " - " + rulesets::RuleName(r.rule) + ": this lobby's type and rule stay.";
+                notice += " Made for " + rulesets::MatchName(r.gameType, r.rule) + ": this lobby's type and rule stay.";
             ShowRulesetNotice(row, notice);
             RefreshCustomRows();
             Log(L"gamepatch: Lobby Settings: ruleset '%S' loaded (made for type %d rule %d; the lobby is %d / %d)", r.name.c_str(), r.gameType, r.rule, type, rule);
@@ -5986,11 +6025,72 @@ namespace pdnet::gamepatches
             return true;
         }
 
+        // Capture the Capsule's names (HookedTypePicker): where the game writes the type and rule of a Tag Team / KO Battle
+        // pair, it says Capture the Capsule, no rule, and its own description. The pair is the lobby's in the lobby, the
+        // highlighted search result's in the Lobby Browser (rows at 0x140594e70, 0x1c0 each: type +0x378, rule +0x37c),
+        // and the picker's elsewhere (Create Game Session; joining copies the row's there, FUN_140184210).
+        bool CapsuleShown(int menu)
+        {
+            auto read = [](uint64_t a) { return *reinterpret_cast<volatile int32_t*>(At(a)); };
+            if (menu == 41) return false; // the scoreboard's Tag Team boards
+            if (menu == kLobbyMenu) return rulesets::Capsule(read(0x1405277b4), read(0x1405277fc));
+            if (menu == kSessionListMenu)
+            {
+                int64_t cursor[2] = { 1, 9 }; // as RatedRuleText
+                int64_t row = reinterpret_cast<MenuCommandFn>(*reinterpret_cast<void**>(At(0x1403eefe0) + 55 * 8))(cursor);
+                if (row < 0 || row > 64) return false;
+                uint64_t entry = 0x140594e70 + static_cast<uint64_t>(row) * 0x1c0;
+                return rulesets::Capsule(read(entry + 0x378), read(entry + 0x37c));
+            }
+            return rulesets::Capsule(read(0x14050d2d8), read(0x140518cf0));
+        }
+
+        bool CapsuleText(int64_t* args, int menu, int64_t* out)
+        {
+            char text[96], arg[32];
+            if (!args || !CopyString(reinterpret_cast<const char*>(args[2]), text, sizeof(text))) return false;
+            bool hasArg = strstr(text, "%s") && CopyString(reinterpret_cast<const char*>(args[3]), arg, sizeof(arg));
+            struct Swap { const char* find; const char* replace; };
+            static const Swap kSwaps[] = {
+                { "Tag Team", "Capture the Capsule" },
+                { "KO Battle", "None" },
+                // KO Battle's description (livesession_en.ssb 0xb2a)
+                { "The player who defeats the most opponents", "Two teams. Steal the other team's capsule from their spawn" },
+                { "wins. Everyone's Health is limited to 5", "and bring it to yours while your own is at home. A knockdown" },
+                { "a player respawns after a duration of time", "drops it. Defeated players respawn. First to 3 captures wins." },
+            };
+            const Swap* swap = nullptr;
+            bool inArg = false;
+            for (const Swap& s : kSwaps)
+            {
+                if (strstr(text, s.find)) { swap = &s; break; }
+                if (hasArg && strcmp(arg, s.find) == 0) { swap = &s; inArg = true; break; }
+            }
+            if (!swap || !CapsuleShown(menu)) return false;
+            memcpy(out, args, 8 * sizeof(int64_t));
+            if (inArg)
+            {
+                out[3] = reinterpret_cast<int64_t>(swap->replace);
+                return true;
+            }
+            // The text keeps its formatting codes before the words it shows; a description line is replaced whole.
+            static char changed[8][160];
+            static int next = 0;
+            char* line = changed[next++ % 8];
+            const char* at = strstr(text, swap->find);
+            bool whole = strlen(swap->find) > 20;
+            snprintf(line, 160, "%.*s%s%s", static_cast<int>(at - text), text, swap->replace, whole ? "" : at + strlen(swap->find));
+            out[2] = reinterpret_cast<int64_t>(line);
+            return true;
+        }
+
         int64_t HookedDrawText(int64_t* args)
         {
             if (int64_t row[8]; CaseRowText(args, row)) return g_drawText(row);
             if (int64_t named[8]; ColourNameText(args, named)) return g_drawText(named);
             int menu = CurrentMenu(MenuManager());
+            int64_t capsule[8];
+            if (CapsuleText(args, menu, capsule)) args = capsule;
             if (args && menu == kLobbyMenu)
             {
                 char text[16];
@@ -10260,6 +10360,8 @@ namespace pdnet::gamepatches
             if (GetConfig().shopMaxOut) ShopMaxOut();
             if (GetConfig().ratedLobbies) RatedLobbies();
             OddOneInBattleRoyale();
+            CapsuleGameType();
+            if (!g_drawText) WrapCommand<MenuCommandFn>(0x1403eefe0 + 23 * 8, 0x140207840, &HookedDrawText, g_drawText, L"Capture the Capsule names");
             if (GetConfig().ratedLobbies && !g_drawText) WrapCommand<MenuCommandFn>(0x1403eefe0 + 23 * 8, 0x140207840, &HookedDrawText, g_drawText, L"session info rated text");
             RenameAtLoad(); // "Xbox Live" -> "Online" before a script runs
             MenuTextPatches(GetConfig().ratedLobbies, GetConfig().scoreboard); // also "Xbox Live" -> "Online" in scripts already loaded

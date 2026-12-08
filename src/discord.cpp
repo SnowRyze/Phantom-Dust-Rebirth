@@ -490,8 +490,9 @@ namespace pdnet::discord
                                         "Single School", "Highlander", "Puny Only", "Heavy Only", "KO Battle", "Annihilate the Odd One" };
         int type = SearchNumber(l, L"gametype"), rule = SearchNumber(l, L"gamerule");
         std::string text;
-        if (type >= 0 && type < static_cast<int>(std::size(kTypes))) text = kTypes[type];
-        if (rule >= 0 && rule < static_cast<int>(std::size(kRules))) text += (text.empty() ? "" : " \xC2\xB7 ") + std::string(kRules[rule]);
+        if (type == 1 && rule == 10) text = "Capture the Capsule"; // a Tag Team lobby with KO Battle (rulesets::Capsule)
+        else if (type >= 0 && type < static_cast<int>(std::size(kTypes))) text = kTypes[type];
+        if (rule >= 0 && !(type == 1 && rule == 10) && rule < static_cast<int>(std::size(kRules))) text += (text.empty() ? "" : " \xC2\xB7 ") + std::string(kRules[rule]);
         // The lobby's Rating option (rated_lobbies): PD_RATED (kept through matches, see xsapi/mpsd.h), else the
         // search handle's ratinglimit.
         if (GetConfig().ratedLobbies)
