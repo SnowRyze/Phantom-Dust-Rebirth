@@ -155,6 +155,23 @@ namespace pdnet
                 else if (key == "match_stat_speed" && !value.empty()) c.matchStat[1] = (std::clamp)(std::stoi(value), -90, 90);
                 else if (key == "match_stat_homing" && !value.empty()) c.matchStat[2] = (std::clamp)(std::stoi(value), -90, 90);
                 else if (key == "match_stat_aura" && !value.empty()) c.matchStat[3] = (std::clamp)(std::stoi(value), -90, 90);
+                else if (key.rfind("match_odd_", 0) == 0 && !value.empty())
+                {
+                    std::string rest = key.substr(10);
+                    int g = rest.rfind("host_", 0) == 0 ? 0 : rest.rfind("others_", 0) == 0 ? 1 : -1;
+                    if (g >= 0)
+                    {
+                        std::string what = rest.substr(g ? 7 : 5);
+                        int v = std::stoi(value);
+                        if (what == "health") c.matchOddHealth[g] = (std::clamp)(v, 5, 60);
+                        else if (what == "aura") c.matchOddAura[g] = (std::clamp)(v, 0, 99);
+                        else if (what == "refill") c.matchOddRefill[g] = (std::clamp)(v, 5, 20);
+                        else if (what == "stat_damage") c.matchOddStat[g][0] = (std::clamp)(v, -9, 9);
+                        else if (what == "stat_speed") c.matchOddStat[g][1] = (std::clamp)(v, -90, 90);
+                        else if (what == "stat_homing") c.matchOddStat[g][2] = (std::clamp)(v, -90, 90);
+                        else if (what == "stat_aura") c.matchOddStat[g][3] = (std::clamp)(v, -90, 90);
+                    }
+                }
                 else if (key == "match_env_count" && !value.empty()) c.matchEnvCount = (std::clamp)(std::stoi(value), 0, 32);
                 else if (key == "match_env_time" && !value.empty()) c.matchEnvSeconds = (std::clamp)(std::stoi(value), 5, 600);
                 else if (key == "match_env_off" && !value.empty()) c.matchEnvOff = static_cast<uint32_t>(std::stoul(value, nullptr, 16));

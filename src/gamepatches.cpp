@@ -2788,12 +2788,20 @@ namespace pdnet::gamepatches
         // calls that use the four stats in play: damage (FUN_140272400, an attack's damage), speed (FUN_140256e80 and
         // FUN_14025c980, movement), homing (FUN_1402626d0) and Aura recovery (FUN_14024de20). The HUD's arrows don't move.
         using StatFn = int (*)(int64_t, int);
-        std::atomic<int> g_statBonus[4]{};
+        // [0] the Odd One (match slot 0) in an Annihilate the Odd One match, [1] the Others; the same otherwise.
+        std::atomic<int> g_statBonus[2][4]{};
         int HookedStat(int64_t record, int attribute)
         {
             int v = reinterpret_cast<StatFn>(At(0x14024d4d0))(record, attribute);
             if (attribute < 0 || attribute >= 4) return v;
-            int add = g_statBonus[attribute];
+            int group = 0;
+            if (g_statBonus[0][attribute] != g_statBonus[1][attribute])
+            {
+                // The record's player object (+0x61a0, as FUN_14024d6d0 reads it) has the match slot at +0x14.
+                uint8_t* object = *reinterpret_cast<uint8_t**>(record + 0x61a0);
+                group = object && *reinterpret_cast<int32_t*>(object + 0x14) != 0 ? 1 : 0;
+            }
+            int add = g_statBonus[group][attribute];
             if (!add) return v;
             int cap = attribute == 0 ? 9 : 90;
             return (std::clamp)(v + add, -cap, cap);
@@ -2883,9 +2891,12 @@ namespace pdnet::gamepatches
             MatchSettings m = MatchSettingsInUse();
             if (main == 1 && !TestBattle() && *reinterpret_cast<volatile int32_t*>(At(0x1404bc9d4)) >= 4 && m.Custom())
             {
-                Log(L"gamepatch: Custom Settings: a player starts with health %d (was %d), Aura %d (was %d)", m.health, health, m.aura, aura);
-                health = m.health;
-                aura = m.aura;
+                int slot = object ? *reinterpret_cast<int32_t*>(object + 0x14) : -1;
+                MatchSettings::Group g = m.For(slot);
+                Log(L"gamepatch: Custom Settings: player %d starts with health %d (was %d), Aura %d (was %d)%s", slot, g.health, health, g.aura, aura,
+                    m.oddOne ? (slot == 0 ? L" - the Odd One" : L" - one of the Others") : L"");
+                health = g.health;
+                aura = g.aura;
             }
             reinterpret_cast<StatusInitFn>(At(0x14024d020))(record, object, main, health, aura, sixth);
         }
@@ -2897,6 +2908,10 @@ namespace pdnet::gamepatches
         constexpr int kCustomRows = 9, kCustomRowsMax = 12;
         constexpr int kIdleTimerRow = 7, kStatsRow = 8;
         constexpr int kEnvListRow = 9, kEnvCountRow = 10, kEnvTimeRow = 11;
+        // An Annihilate the Odd One lobby has one more row: Settings For (Odd One / Others), which picks whose starting
+        // health, starting Aura, Aura refill and base stats the rows show and change (the user, 2026-12-08).
+        constexpr int kOddGroupRow = 9;
+        const char* kGroupKey[2] = { "match_odd_host_", "match_odd_others_" };
         // The Base Stats page (A on its row): the stats as the user listed them, with the game's attribute index of each
         // (FUN_140270b00's switch: 0 damage, 1 speed, 2 homing, 3 Aura recovery; the game caps each total at 9 / 90).
         constexpr int kStatRows = 4;
@@ -2923,6 +2938,8 @@ namespace pdnet::gamepatches
         const char* kEnvBar = "\a8#Select  LB / RB Page \a2#On / Off \a580r\a3#Back";
         const char* kEnvViewBar = "\a8#Select  LB / RB Page \a580r\a3#Back";
 
+        bool OddOneLobby() { return *reinterpret_cast<volatile int32_t*>(At(0x1405277fc)) == 11; }
+
         MatchSettings OwnMatch()
         {
             const Config& c = GetConfig();
@@ -2935,6 +2952,12 @@ namespace pdnet::gamepatches
             m.envOff = c.matchEnvOff;
             m.envCount = c.matchEnvCount;
             m.envSeconds = c.matchEnvSeconds;
+            for (int k = 0; k < 2; ++k)
+            {
+                m.odd[k] = { (std::min)(c.matchOddHealth[k], kMaxHealth), c.matchOddAura[k], c.matchOddRefill[k], {} };
+                for (int i = 0; i < 4; ++i) m.odd[k].stat[i] = c.matchOddStat[k][i];
+            }
+            m.oddOne = OddOneLobby();
             return m;
         }
 
@@ -2949,6 +2972,8 @@ namespace pdnet::gamepatches
         std::vector<EnvEntry> g_envPool; // read when Lobby Settings opens (mods can change the skill data)
         bool g_statsPage = false;       // the Base Stats page shown
         int g_envPage = -1;             // -1: the main rows; else the Environments page shown
+        bool g_customOdd = false;       // this Lobby Settings screen has the Settings For row (an Annihilate the Odd One lobby)
+        int g_oddGroup = 0;             // which the rows show there: 0 the Odd One, 1 the Others
         bool g_customEnv = false;       // this Lobby Settings screen has the Environments row (a Special Environment lobby)
 
         bool SpecialEnvironmentLobby() { return *reinterpret_cast<volatile int32_t*>(At(0x1405277fc)) == 5; }
@@ -3055,7 +3080,15 @@ namespace pdnet::gamepatches
         }
 
         int EnvPages() { return (std::max)(1, static_cast<int>((g_envPool.size() + kEnvRows - 1) / kEnvRows)); }
-        int CustomRowCount() { return g_customEnv ? kCustomRowsMax : kCustomRows; }
+        int CustomRowCount() { return g_customEnv ? kCustomRowsMax : g_customOdd ? kCustomRows + 1 : kCustomRows; }
+
+        // The per-player settings the rows show: the chosen group's in an Odd One lobby, else everyone's.
+        MatchSettings::Group Shown(const MatchSettings& m)
+        {
+            if (g_customOdd) return m.odd[g_oddGroup];
+            return { m.health, m.aura, m.refill, { m.stat[0], m.stat[1], m.stat[2], m.stat[3] } };
+        }
+        const char* GroupPrefix() { return !g_customOdd ? "" : g_oddGroup ? "Others: " : "Odd One: "; }
 
         void RefreshEnvRows(const MatchSettings& m)
         {
@@ -3075,12 +3108,12 @@ namespace pdnet::gamepatches
             for (int r = 0; r < CustomRowCount(); ++r)
             {
                 if (r >= kStatRows) { g_customRow[r][0] = 0; g_customHint[r][0] = 0; continue; }
-                int v = m.stat[kStatOrder[r]];
+                int v = Shown(m).stat[kStatOrder[r]];
                 char value[16];
                 if (v) sprintf_s(value, "%+d", v);
                 else strcpy_s(value, "0");
                 sprintf_s(g_customRow[r], "\a160w%s\f\a1#\a230c%s\f\a0#", kStatNames[r], value);
-                sprintf_s(g_customHint[r], "%s%s%s", kStatHints[r], who, m.Custom() ? " Unrated." : "");
+                sprintf_s(g_customHint[r], "%s%s%s%s", GroupPrefix(), kStatHints[r], who, m.Custom() ? " Unrated." : "");
             }
         }
 
@@ -3089,11 +3122,12 @@ namespace pdnet::gamepatches
             MatchSettings m = MatchSettingsInUse();
             if (g_envPage >= 0) { RefreshEnvRows(m); return; }
             if (g_statsPage) { RefreshStatRows(m); return; }
+            MatchSettings::Group shown = Shown(m);
             char refill[16];
-            sprintf_s(refill, "x%d.%d", m.refill / 10, m.refill % 10);
+            sprintf_s(refill, "x%d.%d", shown.refill / 10, shown.refill % 10);
             char value[kCustomRows][24];
-            sprintf_s(value[0], "%d", m.health);
-            sprintf_s(value[1], "%d", m.aura);
+            sprintf_s(value[0], "%d", shown.health);
+            sprintf_s(value[1], "%d", shown.aura);
             strcpy_s(value[2], refill);
             if (m.debris == -1) strcpy_s(value[3], "Base");
             else if (m.debris == -2) strcpy_s(value[3], "None (no hit)");
@@ -3103,21 +3137,29 @@ namespace pdnet::gamepatches
             strcpy_s(value[5], g_bodyTags ? "On" : "Off"); // the lobby host's (PD_BODYTAGS), or this PC's own when it hosts
             strcpy_s(value[6], m.lockOn ? "On" : "Off");
             strcpy_s(value[kIdleTimerRow], m.idleTimer ? "On" : "Off");
-            strcpy_s(value[kStatsRow], m.stat[0] || m.stat[1] || m.stat[2] || m.stat[3] ? "Changed" : "Default");
+            strcpy_s(value[kStatsRow], shown.stat[0] || shown.stat[1] || shown.stat[2] || shown.stat[3] ? "Changed" : "Default");
             const char* labels[kCustomRows] = { "Starting Health", "Starting Aura", "Aura Refill", "Debris Damage", "Nametags",
                                                 "Nametags on Bodies", "Lock-On", "Inactivity Timer", "Base Stats" };
             for (int r = 0; r < kCustomRows; ++r) sprintf_s(g_customRow[r], "\a160w%s\f\a1#\a230c%s\f\a0#", labels[r], value[r]);
             bool mine = g_matchMine;
             const char* who = mine ? "" : " Set by the lobby host.";
-            sprintf_s(g_customHint[0], "Health every player starts with (default 20, at most 60).%s%s", who, m.Custom() ? " Unrated." : "");
-            sprintf_s(g_customHint[1], "Aura every player starts with (default 0, at most 99).%s%s", who, m.Custom() ? " Unrated." : "");
-            sprintf_s(g_customHint[2], "Aura refill speed, on top of the arsenal case's (default x1.0).%s%s", who, m.Custom() ? " Unrated." : "");
+            const char* whom = !g_customOdd ? "every player" : g_oddGroup ? "each of the Others" : "the Odd One (the host)";
+            int healthDefault = !g_customOdd ? 20 : g_oddGroup ? 10 : 40;
+            sprintf_s(g_customHint[0], "Health %s starts with (default %d, at most 60).%s%s", whom, healthDefault, who, m.Custom() ? " Unrated." : "");
+            sprintf_s(g_customHint[1], "Aura %s starts with (default 0, at most 99).%s%s", whom, who, m.Custom() ? " Unrated." : "");
+            sprintf_s(g_customHint[2], "Aura refill speed for %s, on top of the arsenal case's (default x1.0).%s%s", whom, who, m.Custom() ? " Unrated." : "");
             sprintf_s(g_customHint[3], "Damage from flying debris: Base (by piece size), none, or the same for every piece.%s%s", who, m.Custom() ? " Unrated." : "");
             sprintf_s(g_customHint[4], "Players' nametags in the match (default On).%s%s", who, m.Custom() ? " Unrated." : "");
             sprintf_s(g_customHint[5], "Defeated players keep their nametag (Tag Team; default On).%s", who);
             sprintf_s(g_customHint[6], "Locking onto a target (default On). Off: aim without a lock.%s%s", who, m.Custom() ? " Unrated." : "");
             sprintf_s(g_customHint[kIdleTimerRow], "After a while without action the match clock drops to 30 seconds (default On). Off: it never drops.%s%s", who, m.Custom() ? " Unrated." : "");
-            sprintf_s(g_customHint[kStatsRow], "Damage, Homing, Speed and Aura Regen added to every player's, unseen in the match. A: change them.%s%s", who, m.Custom() ? " Unrated." : "");
+            const char* whose = !g_customOdd ? "every player's" : g_oddGroup ? "the Others'" : "the Odd One's";
+            sprintf_s(g_customHint[kStatsRow], "Damage, Homing, Speed and Aura Regen added to %s, unseen in the match. A: change them.%s%s", whose, who, m.Custom() ? " Unrated." : "");
+            if (g_customOdd)
+            {
+                sprintf_s(g_customRow[kOddGroupRow], "\a160wSettings For\f\a1#\a230c%s\f\a0#", g_oddGroup ? "Others" : "Odd One");
+                strcpy_s(g_customHint[kOddGroupRow], "Annihilate the Odd One: whose Starting Health, Starting Aura, Aura Refill and Base Stats the rows above show.");
+            }
             if (g_customEnv)
             {
                 int on = 0;
@@ -3171,11 +3213,13 @@ namespace pdnet::gamepatches
             if (!g_matchMine) { Log(L"gamepatch: Lobby Settings: only the lobby host changes the base stats"); return; }
             Config& c = EditableConfig();
             int i = kStatOrder[row];
-            c.matchStat[i] = (std::clamp)(c.matchStat[i] + direction * kStatStep[i], -kStatCap[i], kStatCap[i]);
-            SaveSettings({ { kStatKeys[i], std::to_string(c.matchStat[i]) } });
+            int g = g_customOdd ? g_oddGroup : -1;
+            int* stats = g >= 0 ? c.matchOddStat[g] : c.matchStat;
+            stats[i] = (std::clamp)(stats[i] + direction * kStatStep[i], -kStatCap[i], kStatCap[i]);
+            SaveSettings({ { g >= 0 ? std::string(kGroupKey[g]) + (kStatKeys[i] + 6) : std::string(kStatKeys[i]), std::to_string(stats[i]) } });
             RefreshCustomRows();
-            Log(L"gamepatch: Lobby Settings: base stats damage %+d, speed %+d, homing %+d, Aura recovery %+d", c.matchStat[0], c.matchStat[1],
-                c.matchStat[2], c.matchStat[3]);
+            Log(L"gamepatch: Lobby Settings: base stats%s damage %+d, speed %+d, homing %+d, Aura recovery %+d", g < 0 ? L"" : g ? L" (the Others)" : L" (the Odd One)",
+                stats[0], stats[1], stats[2], stats[3]);
             scores::PublishMatchSettings();
         }
 
@@ -3192,12 +3236,22 @@ namespace pdnet::gamepatches
         {
             if (g_envPage >= 0) { ToggleEnv(row); return; }
             if (g_statsPage) { ChangeStat(row, direction); return; }
+            if (g_customOdd && row == kOddGroupRow) // anyone can look at either group
+            {
+                g_oddGroup ^= 1;
+                RefreshCustomRows();
+                return;
+            }
             if (row == kEnvListRow || row == kStatsRow) return; // Environments, Base Stats: A opens them
             if (!g_matchMine) { Log(L"gamepatch: Custom Settings: only the lobby host changes them"); return; }
             Config& c = EditableConfig();
-            if (row == 0) c.matchHealth = StepIn(kHealthSteps, std::size(kHealthSteps), c.matchHealth, direction);
-            else if (row == 1) c.matchAura = (std::clamp)(c.matchAura + direction, 0, 99);
-            else if (row == 2) c.matchRefill = StepIn(kRefillSteps, std::size(kRefillSteps), c.matchRefill, direction);
+            int g = g_customOdd ? g_oddGroup : -1;
+            int& health = g >= 0 ? c.matchOddHealth[g] : c.matchHealth;
+            int& aura = g >= 0 ? c.matchOddAura[g] : c.matchAura;
+            int& refill = g >= 0 ? c.matchOddRefill[g] : c.matchRefill;
+            if (row == 0) health = StepIn(kHealthSteps, std::size(kHealthSteps), health, direction);
+            else if (row == 1) aura = (std::clamp)(aura + direction, 0, 99);
+            else if (row == 2) refill = StepIn(kRefillSteps, std::size(kRefillSteps), refill, direction);
             else if (row == 3)
             {
                 // Not in numeric order (the default first), so stepped by position.
@@ -3220,12 +3274,19 @@ namespace pdnet::gamepatches
             else if (row == kEnvTimeRow && g_customEnv) c.matchEnvSeconds = StepIn(kEnvSecondsSteps, std::size(kEnvSecondsSteps), c.matchEnvSeconds, direction);
             else return;
             auto onOff = [](bool on) { return std::string(on ? "on" : "off"); };
-            SaveSettings({ { "match_health", std::to_string(c.matchHealth) }, { "match_aura", std::to_string(c.matchAura) },
+            std::vector<std::pair<std::string, std::string>> values = { { "match_health", std::to_string(c.matchHealth) }, { "match_aura", std::to_string(c.matchAura) },
                            { "match_refill", std::to_string(c.matchRefill) }, { "match_debris", std::to_string(c.matchDebris) },
                            { "match_nametags", onOff(c.matchNametags) }, { "match_lockon", onOff(c.matchLockOn) },
                            { "match_idle_timer", onOff(c.matchIdleTimer) },
                            { "nametags_on_bodies", onOff(c.nametagsOnBodies) }, { "match_env_count", std::to_string(c.matchEnvCount) },
-                           { "match_env_time", std::to_string(c.matchEnvSeconds) } });
+                           { "match_env_time", std::to_string(c.matchEnvSeconds) } };
+            if (g >= 0)
+            {
+                values.push_back({ std::string(kGroupKey[g]) + "health", std::to_string(health) });
+                values.push_back({ std::string(kGroupKey[g]) + "aura", std::to_string(aura) });
+                values.push_back({ std::string(kGroupKey[g]) + "refill", std::to_string(refill) });
+            }
+            SaveSettings(values);
             RefreshCustomRows();
             Log(L"gamepatch: Custom Settings: health %d, Aura %d, refill x%.1f, debris %d, nametags %s, bodies %s, lock-on %s%s", c.matchHealth,
                 c.matchAura, c.matchRefill / 10.0, c.matchDebris, c.matchNametags ? L"on" : L"off", c.nametagsOnBodies ? L"on" : L"off", c.matchLockOn ? L"on" : L"off",
@@ -3940,6 +4001,8 @@ namespace pdnet::gamepatches
                     g_statsPage = false;
                     LoadEnvPool();
                     g_customEnv = SpecialEnvironmentLobby() && !g_envPool.empty();
+                    g_customOdd = OddOneLobby();
+                    g_oddGroup = 0;
                 }
                 RefreshCustomRows();
                 for (int r = 0; r < CustomRowCount(); ++r)
@@ -10158,7 +10221,16 @@ namespace pdnet::gamepatches
         return std::to_string(c.matchHealth) + "," + std::to_string(c.matchAura) + "," + std::to_string(c.matchRefill) + "," + std::to_string(c.matchDebris) +
                "," + (c.matchNametags ? "1" : "0") + "," + (c.matchLockOn ? "1" : "0") + "," + [&] { char h[16]; sprintf_s(h, "%x", c.matchEnvOff); return std::string(h); }() +
                "," + std::to_string(c.matchEnvCount) + "," + std::to_string(c.matchEnvSeconds) + "," + (c.matchIdleTimer ? "1" : "0") +
-               "," + std::to_string(c.matchStat[0]) + "," + std::to_string(c.matchStat[1]) + "," + std::to_string(c.matchStat[2]) + "," + std::to_string(c.matchStat[3]);
+               "," + std::to_string(c.matchStat[0]) + "," + std::to_string(c.matchStat[1]) + "," + std::to_string(c.matchStat[2]) + "," + std::to_string(c.matchStat[3]) +
+               [&] {
+                   std::string odd; // the Odd One's, then the Others': health, Aura, refill, the four stats
+                   for (int k = 0; k < 2; ++k)
+                   {
+                       odd += "," + std::to_string(c.matchOddHealth[k]) + "," + std::to_string(c.matchOddAura[k]) + "," + std::to_string(c.matchOddRefill[k]);
+                       for (int i = 0; i < 4; ++i) odd += "," + std::to_string(c.matchOddStat[k][i]);
+                   }
+                   return odd;
+               }();
     }
 
     void SetHostMatchSettings(const std::string& attribute, bool mine)
@@ -10167,7 +10239,10 @@ namespace pdnet::gamepatches
         int h = 20, a = 0, r = 10, d = -1, n = 1, l = 1;
         unsigned int e = 0;
         int ec = 0, es = 30, it = 1, st[4] = {};
-        if (sscanf_s(attribute.c_str(), "%d,%d,%d,%d,%d,%d,%x,%d,%d,%d,%d,%d,%d,%d", &h, &a, &r, &d, &n, &l, &e, &ec, &es, &it, &st[0], &st[1], &st[2], &st[3]) >= 3) // fields a host lacks: their defaults
+        int od[2][7] = { { 40, 0, 10, 0, 0, 0, 0 }, { 10, 0, 10, 0, 0, 0, 0 } };
+        if (sscanf_s(attribute.c_str(), "%d,%d,%d,%d,%d,%d,%x,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", &h, &a, &r, &d, &n, &l, &e, &ec, &es, &it,
+                     &st[0], &st[1], &st[2], &st[3], &od[0][0], &od[0][1], &od[0][2], &od[0][3], &od[0][4], &od[0][5], &od[0][6],
+                     &od[1][0], &od[1][1], &od[1][2], &od[1][3], &od[1][4], &od[1][5], &od[1][6]) >= 3) // fields a host lacks: their defaults
         {
             s = { (std::clamp)(h, 5, kMaxHealth), (std::clamp)(a, 0, 99), (std::clamp)(r, 5, 20) };
             s.debris = (std::clamp)(d, -2, 10);
@@ -10175,6 +10250,11 @@ namespace pdnet::gamepatches
             s.lockOn = l != 0;
             s.idleTimer = it != 0;
             for (int i = 0; i < 4; ++i) s.stat[i] = (std::clamp)(st[i], i ? -90 : -9, i ? 90 : 9);
+            for (int k = 0; k < 2; ++k)
+            {
+                s.odd[k] = { (std::clamp)(od[k][0], 5, kMaxHealth), (std::clamp)(od[k][1], 0, 99), (std::clamp)(od[k][2], 5, 20), {} };
+                for (int i = 0; i < 4; ++i) s.odd[k].stat[i] = (std::clamp)(od[k][3 + i], i ? -90 : -9, i ? 90 : 9);
+            }
             s.envOff = e;
             s.envCount = (std::max)(ec, 0);
             s.envSeconds = (std::clamp)(es, 5, 600);
@@ -10184,7 +10264,7 @@ namespace pdnet::gamepatches
             std::lock_guard guard(g_matchLock);
             changed = mine != g_matchMine || s.health != g_hostMatch.health || s.aura != g_hostMatch.aura || s.refill != g_hostMatch.refill ||
                       s.debris != g_hostMatch.debris || s.nametags != g_hostMatch.nametags || s.lockOn != g_hostMatch.lockOn || s.idleTimer != g_hostMatch.idleTimer ||
-                      memcmp(s.stat, g_hostMatch.stat, sizeof(s.stat)) != 0 ||
+                      memcmp(s.stat, g_hostMatch.stat, sizeof(s.stat)) != 0 || memcmp(s.odd, g_hostMatch.odd, sizeof(s.odd)) != 0 ||
                       s.envOff != g_hostMatch.envOff || s.envCount != g_hostMatch.envCount || s.envSeconds != g_hostMatch.envSeconds;
             g_hostMatch = s;
             g_matchMine = mine;
@@ -10201,8 +10281,13 @@ namespace pdnet::gamepatches
     MatchSettings MatchSettingsInUse()
     {
         if (g_matchMine) return OwnMatch();
-        std::lock_guard guard(g_matchLock);
-        return g_hostMatch;
+        MatchSettings m;
+        {
+            std::lock_guard guard(g_matchLock);
+            m = g_hostMatch;
+        }
+        m.oddOne = OddOneLobby();
+        return m;
     }
 
     void ResetLobbySettings()
@@ -10216,6 +10301,13 @@ namespace pdnet::gamepatches
         c.matchLockOn = true;
         c.matchIdleTimer = true;
         for (int& v : c.matchStat) v = 0;
+        for (int k = 0; k < 2; ++k)
+        {
+            c.matchOddHealth[k] = k ? 10 : 40;
+            c.matchOddAura[k] = 0;
+            c.matchOddRefill[k] = 10;
+            for (int& v : c.matchOddStat[k]) v = 0;
+        }
         c.nametagsOnBodies = true;
         c.matchEnvOff = 0;
         c.matchEnvCount = 0;
@@ -10223,6 +10315,10 @@ namespace pdnet::gamepatches
         SaveSettings({ { "match_health", "20" }, { "match_aura", "0" }, { "match_refill", "10" }, { "match_debris", "-1" },
                        { "match_nametags", "on" }, { "match_lockon", "on" }, { "match_idle_timer", "on" }, { "nametags_on_bodies", "on" }, { "match_env_off", "0" },
                        { "match_stat_damage", "0" }, { "match_stat_speed", "0" }, { "match_stat_homing", "0" }, { "match_stat_aura", "0" },
+                       { "match_odd_host_health", "40" }, { "match_odd_host_aura", "0" }, { "match_odd_host_refill", "10" },
+                       { "match_odd_host_stat_damage", "0" }, { "match_odd_host_stat_speed", "0" }, { "match_odd_host_stat_homing", "0" }, { "match_odd_host_stat_aura", "0" },
+                       { "match_odd_others_health", "10" }, { "match_odd_others_aura", "0" }, { "match_odd_others_refill", "10" },
+                       { "match_odd_others_stat_damage", "0" }, { "match_odd_others_stat_speed", "0" }, { "match_odd_others_stat_homing", "0" }, { "match_odd_others_stat_aura", "0" },
                        { "match_env_count", "0" }, { "match_env_time", "30" } });
         UseOwnSettings();
         Log(L"gamepatch: Lobby Settings: a new lobby - all back to the defaults");
@@ -10255,13 +10351,19 @@ namespace pdnet::gamepatches
         {
             // Base Stats: online matches only, as the other rules.
             bool online = !TestBattle() && *reinterpret_cast<volatile int32_t*>(At(0x1404bc9d4)) >= 4;
-            for (int i = 0; i < 4; ++i) g_statBonus[i] = online ? m.stat[i] : 0;
-            if (online && (m.stat[0] || m.stat[1] || m.stat[2] || m.stat[3]))
-                Log(L"gamepatch: base stats for this match: damage %+d, speed %+d, homing %+d, Aura recovery %+d", m.stat[0], m.stat[1], m.stat[2], m.stat[3]);
+            for (int k = 0; k < 2; ++k)
+            {
+                MatchSettings::Group g = m.For(k); // slot 0, then any other
+                for (int i = 0; i < 4; ++i) g_statBonus[k][i] = online ? g.stat[i] : 0;
+                if (online && (g.stat[0] || g.stat[1] || g.stat[2] || g.stat[3]))
+                    Log(L"gamepatch: base stats for this match%s: damage %+d, speed %+d, homing %+d, Aura recovery %+d",
+                        !m.oddOne ? L"" : k ? L" (the Others)" : L" (the Odd One)", g.stat[0], g.stat[1], g.stat[2], g.stat[3]);
+            }
         }
-        if (TestBattle() || *reinterpret_cast<volatile int32_t*>(At(0x1404bc9d4)) < 4 || m.refill == 10) return; // online matches only (game mode 4, 5)
+        if (TestBattle() || *reinterpret_cast<volatile int32_t*>(At(0x1404bc9d4)) < 4 || (m.For(0).refill == 10 && m.For(1).refill == 10)) return; // online matches only (game mode 4, 5)
         float* rates = reinterpret_cast<float*>(At(0x1404bc958));
-        for (int s = 0; s < 4; ++s) rates[s] *= m.refill / 10.0f;
-        Log(L"gamepatch: Custom Settings: Aura refill x%.1f on every player (%.2f %.2f %.2f %.2f)", m.refill / 10.0, rates[0], rates[1], rates[2], rates[3]);
+        for (int s = 0; s < 4; ++s) rates[s] *= m.For(s).refill / 10.0f;
+        Log(L"gamepatch: Custom Settings: Aura refill x%.1f / x%.1f (slot 0 / the rest) (%.2f %.2f %.2f %.2f)", m.For(0).refill / 10.0, m.For(1).refill / 10.0,
+            rates[0], rates[1], rates[2], rates[3]);
     }
 }

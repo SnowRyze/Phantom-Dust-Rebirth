@@ -65,6 +65,9 @@ namespace pdnet
         bool matchLockOn = true;            // match_lockon=on|off: players can lock onto a target
         bool matchIdleTimer = true;         // match_idle_timer=on|off: the game's inactivity timer (match clock to 30 s)
         int matchStat[4] = {};              // match_stat_damage=-9..9, match_stat_speed / _homing / _aura=-90..90: base stats
+        // Annihilate the Odd One lobbies: the Odd One's (match_odd_host_*) and the Others' (match_odd_others_*) health,
+        // aura, refill, stat_damage, stat_speed, stat_homing, stat_aura.
+        int matchOddHealth[2] = { 40, 10 }, matchOddAura[2] = {}, matchOddRefill[2] = { 10, 10 }, matchOddStat[2][4] = {};
         int matchEnvCount = 0;              // match_env_count=: Special Environment: how many a match uses (0 all)
         int matchEnvSeconds = 30;           // match_env_time=: Special Environment: seconds per environment
         uint32_t matchEnvOff = 0;           // match_env_off=hex: Special Environment pool entries left out (bit N = entry N)

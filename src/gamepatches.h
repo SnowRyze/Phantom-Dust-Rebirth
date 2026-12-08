@@ -41,7 +41,31 @@ namespace pdnet::gamepatches
         // +0x33114, as the Lobby Settings' Environments page shows them). Not part of Custom(): that rule is never rated.
         uint32_t envOff = 0;
         int envCount = 0, envSeconds = 30; // how many of them a match uses (0 all), seconds each (the game's own 30)
-        bool Custom() const { return health != 20 || aura != 0 || refill != 10 || debris != -1 || !nametags || !lockOn || !idleTimer || stat[0] || stat[1] || stat[2] || stat[3]; }
+        // Annihilate the Odd One lobbies (rule 11): the per-player settings (starting health, starting Aura, Aura refill,
+        // base stats) are set apart for the Odd One (the host, match slot 0) and the Others; the rest stay shared. The
+        // defaults are the rule's own: the Odd One starts with 40 health, the Others with 10 (FUN_14024e790).
+        struct Group { int health, aura, refill; int stat[4]; };
+        Group odd[2] = { { 40, 0, 10, { 0, 0, 0, 0 } }, { 10, 0, 10, { 0, 0, 0, 0 } } };
+        bool oddOne = false; // the lobby's rule is Annihilate the Odd One (MatchSettingsInUse sets it)
+        // The per-player settings a match slot gets.
+        Group For(int slot) const
+        {
+            if (oddOne) return odd[slot == 0 ? 0 : 1];
+            return { health, aura, refill, { stat[0], stat[1], stat[2], stat[3] } };
+        }
+        bool OddChanged() const
+        {
+            for (int k = 0; k < 2; ++k)
+                if (odd[k].health != (k ? 10 : 40) || odd[k].aura || odd[k].refill != 10 || odd[k].stat[0] || odd[k].stat[1] || odd[k].stat[2] || odd[k].stat[3])
+                    return true;
+            return false;
+        }
+        bool Custom() const
+        {
+            if (debris != -1 || !nametags || !lockOn || !idleTimer) return true;
+            if (oddOne) return OddChanged();
+            return health != 20 || aura != 0 || refill != 10 || stat[0] || stat[1] || stat[2] || stat[3];
+        }
     };
     std::string MatchSettingsAttribute(); // this PC's own, as PD_MATCH
     void SetHostMatchSettings(const std::string& attribute, bool mine);
