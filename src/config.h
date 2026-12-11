@@ -63,6 +63,7 @@ namespace pdnet
         int matchAura = 0;                  // match_aura=0..99: starting Aura
         bool matchNametags = true;          // match_nametags=on|off: players' nametags shown in the match
         bool matchLockOn = true;            // match_lockon=on|off: players can lock onto a target
+        bool matchCapsuleIdleTimer = false; // match_capsule_idle_timer=on|off: the same in Capture the Capsule lobbies (default off)
         bool matchIdleTimer = true;         // match_idle_timer=on|off: the game's inactivity timer (match clock to 30 s)
         int matchStat[4] = {};              // match_stat_damage=-9..9, match_stat_speed / _homing / _aura=-90..90: base stats
         // Annihilate the Odd One lobbies: the Odd One's (match_odd_host_*) and the Others' (match_odd_others_*) health,

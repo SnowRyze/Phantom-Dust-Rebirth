@@ -570,6 +570,56 @@ namespace pdnet::labtests
             for (int i = 0; i < 4; ++i) colours[i] = 0xffffffff;
         }
 
+        // Capture the Capsule's score, top middle, in the player panels' style (FUN_140155310): "\a0f" text with a black copy
+        // 1 px down and right under it, the character size at 0x14054c9ac / 0x14054c9a8 (8 x 16 for names). Widths from the
+        // game's own measure (FUN_140247550). This team's number in the ally colour, the other's in the enemy colour.
+        void PanelText(int x, int y, const char* text, uint32_t colour, int w, int h)
+        {
+            auto colours = reinterpret_cast<uint32_t*>(At(0x14054c9b0));
+            auto draw = reinterpret_cast<void (*)(int, int, const char*, int)>(At(0x1402477e0));
+            Var<int32_t>(0x14054c9ac) = w;
+            Var<int32_t>(0x14054c9a8) = h;
+            for (int i = 0; i < 4; ++i) colours[i] = 0xff000000;
+            draw(x + 1, y + 1, text, 0);
+            for (int i = 0; i < 4; ++i) colours[i] = colour;
+            draw(x, y, text, 0);
+            reinterpret_cast<void (*)()>(At(0x14028caa0))();
+            Var<int32_t>(0x14054c9ac) = 7;
+            Var<int32_t>(0x14054c9a8) = 0xe;
+            for (int i = 0; i < 4; ++i) colours[i] = 0xffffffff;
+        }
+        int PanelWidth(const char* text, int w, int h)
+        {
+            Var<int32_t>(0x14054c9ac) = w;
+            Var<int32_t>(0x14054c9a8) = h;
+            int width = reinterpret_cast<int (*)(const char*, int, int)>(At(0x140247550))(text, 0, 0);
+            Var<int32_t>(0x14054c9ac) = 7;
+            Var<int32_t>(0x14054c9a8) = 0xe;
+            return width;
+        }
+        void PanelCentred(int y, const char* text, uint32_t colour, int w, int h) { PanelText(320 - PanelWidth(text, w, h) / 2, y, text, colour, w, h); }
+
+        void DrawCapsuleHud(const int (&score)[3], const char* todo, const char* own)
+        {
+            reinterpret_cast<void (*)(int, int, int)>(At(0x140020c40))(0, 3, 2);
+            reinterpret_cast<void (*)(int, int, int)>(At(0x140020c40))(0, 4, 2);
+            char ours[16], theirs[16], first[32];
+            sprintf_s(ours, "\a0f%d", score[0]);
+            sprintf_s(theirs, "\a0f%d", score[1]);
+            sprintf_s(first, "\a0fFIRST TO %d", score[2]);
+            constexpr int kBig = 14, kBigH = 28, kY = 14;
+            PanelText(320 - 14 - PanelWidth(ours, kBig, kBigH), kY, ours, GetConfig().allyNametagColor, kBig, kBigH);
+            PanelCentred(kY, "\a0f-", 0xffbebebe, kBig, kBigH);
+            PanelText(320 + 14, kY, theirs, GetConfig().enemyNametagColor, kBig, kBigH);
+            PanelText(320 - 14 - 64 - PanelWidth("\a0fYOU", 8, 16), kY + 8, "\a0fYOU", GetConfig().allyNametagColor, 8, 16);
+            PanelText(320 + 14 + 64, kY + 8, "\a0fTHEM", GetConfig().enemyNametagColor, 8, 16);
+            PanelCentred(kY + kBigH + 2, first, 0xffbebebe, 7, 14);
+            char line[112];
+            int y = kY + kBigH + 20;
+            if (*todo) { sprintf_s(line, "\a0f%s", todo); PanelCentred(y, line, 0xffffd83d, 8, 16); y += 18; }
+            if (*own) { sprintf_s(line, "\a0f%s", own); PanelCentred(y, line, 0xffff8060, 8, 16); }
+        }
+
         void DrawFilmControls()
         {
             if (!g_controlsShown) return;
@@ -603,13 +653,11 @@ namespace pdnet::labtests
             if (!FilmActive())
             {
                 GameHud(hud);
-                char score[96], todo[96], own[96];
-                if (gamepatches::CapsuleHud(score, todo, own)) // where a film's controls go
-                {
-                    ScreenText(24, 300, score, 0xffffffff);
-                    if (*todo) ScreenText(24, 314, todo, 0xffffd060);
-                    if (*own) ScreenText(24, 328, own, 0xffff8060);
-                }
+                int score[3];
+                char todo[96], own[96];
+                if (gamepatches::CapsuleHud(score, todo, own))
+                    __try { DrawCapsuleHud(score, todo, own); }
+                    __except (EXCEPTION_EXECUTE_HANDLER) {}
                 return;
             }
             if (!g_hudHidden) GameHud(hud);

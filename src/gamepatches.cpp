@@ -3568,6 +3568,7 @@ namespace pdnet::gamepatches
             m.nametags = c.matchNametags;
             m.lockOn = c.matchLockOn;
             m.idleTimer = c.matchIdleTimer;
+            m.capsuleIdleTimer = c.matchCapsuleIdleTimer;
             for (int i = 0; i < 4; ++i) m.stat[i] = c.matchStat[i];
             m.envOff = c.matchEnvOff;
             m.envCount = c.matchEnvCount;
@@ -3821,7 +3822,7 @@ namespace pdnet::gamepatches
             strcpy_s(value[4], m.nametags ? "On" : "Off");
             strcpy_s(value[5], g_bodyTags ? "On" : "Off"); // the lobby host's (PD_BODYTAGS), or this PC's own when it hosts
             strcpy_s(value[6], m.lockOn ? "On" : "Off");
-            strcpy_s(value[kIdleTimerRow], m.idleTimer ? "On" : "Off");
+            strcpy_s(value[kIdleTimerRow], (g_customCapsule ? m.capsuleIdleTimer : m.idleTimer) ? "On" : "Off");
             strcpy_s(value[kStatsRow], shown.stat[0] || shown.stat[1] || shown.stat[2] || shown.stat[3] ? "Changed" : "Default");
             strcpy_s(value[kRulesetsRow], "Save / Load");
             const char* labels[kCustomRows] = { "Starting Health", "Starting Aura", "Aura Refill", "Debris Damage", "Nametags",
@@ -3838,7 +3839,8 @@ namespace pdnet::gamepatches
             sprintf_s(g_customHint[4], "Players' nametags in the match (default On).%s%s", who, m.Custom() ? " Unrated." : "");
             sprintf_s(g_customHint[5], "Defeated players keep their nametag (Tag Team; default On).%s", who);
             sprintf_s(g_customHint[6], "Locking onto a target (default On). Off: aim without a lock.%s%s", who, m.Custom() ? " Unrated." : "");
-            sprintf_s(g_customHint[kIdleTimerRow], "After a while without action the match clock drops to 30 seconds (default On). Off: it never drops.%s%s", who, m.Custom() ? " Unrated." : "");
+            if (g_customCapsule) sprintf_s(g_customHint[kIdleTimerRow], "After a while without action the match clock drops to 30 seconds (default Off in Capture the Capsule).%s", who);
+            else sprintf_s(g_customHint[kIdleTimerRow], "After a while without action the match clock drops to 30 seconds (default On). Off: it never drops.%s%s", who, m.Custom() ? " Unrated." : "");
             const char* whose = !g_customOdd ? "every player's" : g_oddGroup ? "the Others'" : "the Odd One's";
             sprintf_s(g_customHint[kStatsRow], "Damage, Homing, Speed and Aura Regen added to %s, unseen in the match. A: change them.%s%s", whose, who, m.Custom() ? " Unrated." : "");
             strcpy_s(g_customHint[kRulesetsRow], "Save these settings with the game type and rule as a ruleset, or load a saved one. A: open.");
@@ -4076,6 +4078,7 @@ namespace pdnet::gamepatches
             else if (row == 4) c.matchNametags = !c.matchNametags; // On / Off: either direction switches it
             else if (row == 5) { c.nametagsOnBodies = !c.nametagsOnBodies; UseOwnSettings(); }
             else if (row == 6) c.matchLockOn = !c.matchLockOn;
+            else if (row == kIdleTimerRow && g_customCapsule) c.matchCapsuleIdleTimer = !c.matchCapsuleIdleTimer;
             else if (row == kIdleTimerRow) c.matchIdleTimer = !c.matchIdleTimer;
             else if (row == kCapturesRow && g_customCapsule) c.matchCaptures = (std::clamp)(c.matchCaptures + direction, 1, 9);
             else if (row == kEnvCountRow && g_customEnv)
@@ -4092,7 +4095,7 @@ namespace pdnet::gamepatches
             std::vector<std::pair<std::string, std::string>> values = { { "match_health", std::to_string(c.matchHealth) }, { "match_aura", std::to_string(c.matchAura) },
                            { "match_refill", std::to_string(c.matchRefill) }, { "match_debris", std::to_string(c.matchDebris) },
                            { "match_nametags", onOff(c.matchNametags) }, { "match_lockon", onOff(c.matchLockOn) },
-                           { "match_idle_timer", onOff(c.matchIdleTimer) },
+                           { "match_idle_timer", onOff(c.matchIdleTimer) }, { "match_capsule_idle_timer", onOff(c.matchCapsuleIdleTimer) },
                            { "nametags_on_bodies", onOff(c.nametagsOnBodies) }, { "match_env_count", std::to_string(c.matchEnvCount) },
                            { "match_env_time", std::to_string(c.matchEnvSeconds) }, { "match_captures", std::to_string(c.matchCaptures) } };
             if (g >= 0)
@@ -10428,9 +10431,9 @@ namespace pdnet::gamepatches
         return done;
     }
 
-    bool CapsuleHud(char (&score)[96], char (&todo)[96], char (&own)[96])
+    bool CapsuleHud(int (&score)[3], char (&todo)[96], char (&own)[96])
     {
-        score[0] = todo[0] = own[0] = 0;
+        todo[0] = own[0] = 0;
         if (!g_capsules.ready || !CapsuleBattle() || !Fighting()) return false;
         int local = *reinterpret_cast<volatile int32_t*>(At(0x1404bbe00));
         uint8_t* me = CapsulePlayer(local);
@@ -10438,7 +10441,9 @@ namespace pdnet::gamepatches
         if (team < 0) return false;
         const CapsuleNow &theirs = g_capsuleNow.capsule[1 - team], &mine = g_capsuleNow.capsule[team];
         const Vec3& at = *reinterpret_cast<Vec3*>(me + 0x12e40);
-        sprintf_s(score, "Captures: your team %d - %d other team (first to %d)", g_capsuleNow.score[team], g_capsuleNow.score[1 - team], g_capsuleNow.target);
+        score[0] = g_capsuleNow.score[team];
+        score[1] = g_capsuleNow.score[1 - team];
+        score[2] = g_capsuleNow.target;
         if (theirs.state == kCarried && theirs.carrier == local)
         {
             float home = Distance(at, g_capsules.at[team]);
@@ -11190,7 +11195,7 @@ namespace pdnet::gamepatches
     void UseOwnSettings() { SetNametagsOnBodies(GetConfig().nametagsOnBodies, L"this PC's pdnet.ini"); }
 
     // health,aura,refill,debris,nametags,lockon,envoff(hex),envcount,envtime,idletimer,4 stats, then the Odd One's and the
-    // Others' health,aura,refill,4 stats, then Capture the Capsule's captures to win.
+    // Others' health,aura,refill,4 stats, then Capture the Capsule's captures to win and its own inactivity timer.
     std::string FormatMatchSettings(const MatchSettings& m)
     {
         char env[16];
@@ -11204,7 +11209,7 @@ namespace pdnet::gamepatches
             s += "," + std::to_string(m.odd[k].health) + "," + std::to_string(m.odd[k].aura) + "," + std::to_string(m.odd[k].refill);
             for (int i = 0; i < 4; ++i) s += "," + std::to_string(m.odd[k].stat[i]);
         }
-        s += "," + std::to_string(m.captures);
+        s += "," + std::to_string(m.captures) + "," + (m.capsuleIdleTimer ? "1" : "0");
         return s;
     }
 
@@ -11216,11 +11221,11 @@ namespace pdnet::gamepatches
         int h = 20, a = 0, r = 10, d = -1, n = 1, l = 1;
         unsigned int e = 0;
         int ec = 0, es = 30, it = 1, st[4] = {};
-        int cw = 3;
+        int cw = 3, ci = 0;
         int od[2][7] = { { 40, 0, 10, 0, 0, 0, 0 }, { 10, 0, 10, 0, 0, 0, 0 } };
-        if (sscanf_s(attribute.c_str(), "%d,%d,%d,%d,%d,%d,%x,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", &h, &a, &r, &d, &n, &l, &e, &ec, &es, &it,
+        if (sscanf_s(attribute.c_str(), "%d,%d,%d,%d,%d,%d,%x,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", &h, &a, &r, &d, &n, &l, &e, &ec, &es, &it,
                      &st[0], &st[1], &st[2], &st[3], &od[0][0], &od[0][1], &od[0][2], &od[0][3], &od[0][4], &od[0][5], &od[0][6],
-                     &od[1][0], &od[1][1], &od[1][2], &od[1][3], &od[1][4], &od[1][5], &od[1][6], &cw) >= 3) // fields a host lacks: their defaults
+                     &od[1][0], &od[1][1], &od[1][2], &od[1][3], &od[1][4], &od[1][5], &od[1][6], &cw, &ci) >= 3) // fields a host lacks: their defaults
         {
             s = { (std::clamp)(h, 5, kMaxHealth), (std::clamp)(a, 0, 99), (std::clamp)(r, 5, 20) };
             s.debris = (std::clamp)(d, -2, 10);
@@ -11237,6 +11242,7 @@ namespace pdnet::gamepatches
             s.envCount = (std::max)(ec, 0);
             s.envSeconds = (std::clamp)(es, 5, 600);
             s.captures = (std::clamp)(cw, 1, 9);
+            s.capsuleIdleTimer = ci != 0;
         }
         return s;
     }
@@ -11250,7 +11256,7 @@ namespace pdnet::gamepatches
             changed = mine != g_matchMine || s.health != g_hostMatch.health || s.aura != g_hostMatch.aura || s.refill != g_hostMatch.refill ||
                       s.debris != g_hostMatch.debris || s.nametags != g_hostMatch.nametags || s.lockOn != g_hostMatch.lockOn || s.idleTimer != g_hostMatch.idleTimer ||
                       memcmp(s.stat, g_hostMatch.stat, sizeof(s.stat)) != 0 || memcmp(s.odd, g_hostMatch.odd, sizeof(s.odd)) != 0 ||
-                      s.envOff != g_hostMatch.envOff || s.envCount != g_hostMatch.envCount || s.envSeconds != g_hostMatch.envSeconds || s.captures != g_hostMatch.captures;
+                      s.envOff != g_hostMatch.envOff || s.envCount != g_hostMatch.envCount || s.envSeconds != g_hostMatch.envSeconds || s.captures != g_hostMatch.captures || s.capsuleIdleTimer != g_hostMatch.capsuleIdleTimer;
             g_hostMatch = s;
             g_matchMine = mine;
         }
@@ -11298,6 +11304,7 @@ namespace pdnet::gamepatches
         c.matchEnvCount = m.envCount;
         c.matchEnvSeconds = m.envSeconds;
         c.matchCaptures = m.captures;
+        c.matchCapsuleIdleTimer = m.capsuleIdleTimer;
         auto onOff = [](bool on) { return std::string(on ? "on" : "off"); };
         char env[16];
         sprintf_s(env, "%x", c.matchEnvOff);
@@ -11305,7 +11312,8 @@ namespace pdnet::gamepatches
             { "match_health", std::to_string(c.matchHealth) }, { "match_aura", std::to_string(c.matchAura) }, { "match_refill", std::to_string(c.matchRefill) },
             { "match_debris", std::to_string(c.matchDebris) }, { "match_nametags", onOff(c.matchNametags) }, { "match_lockon", onOff(c.matchLockOn) },
             { "match_idle_timer", onOff(c.matchIdleTimer) }, { "nametags_on_bodies", onOff(c.nametagsOnBodies) }, { "match_env_off", env },
-            { "match_env_count", std::to_string(c.matchEnvCount) }, { "match_env_time", std::to_string(c.matchEnvSeconds) }, { "match_captures", std::to_string(c.matchCaptures) } };
+            { "match_env_count", std::to_string(c.matchEnvCount) }, { "match_env_time", std::to_string(c.matchEnvSeconds) }, { "match_captures", std::to_string(c.matchCaptures) },
+            { "match_capsule_idle_timer", onOff(c.matchCapsuleIdleTimer) } };
         const char* stats[4] = { "stat_damage", "stat_speed", "stat_homing", "stat_aura" };
         for (int i = 0; i < 4; ++i) values.push_back({ std::string("match_") + stats[i], std::to_string(c.matchStat[i]) });
         for (int k = 0; k < 2; ++k)
@@ -11342,7 +11350,7 @@ namespace pdnet::gamepatches
         // jle becomes a jmp, so it's always "at most that already". Online matches only, as the game's own check.
         {
             uint8_t* jump = At(0x14012be62);
-            bool off = !m.idleTimer && !TestBattle() && *reinterpret_cast<volatile int32_t*>(At(0x1404bc9d4)) >= 4;
+            bool off = !(CapsuleLobby() ? m.capsuleIdleTimer : m.idleTimer) && !TestBattle() && *reinterpret_cast<volatile int32_t*>(At(0x1404bc9d4)) >= 4;
             uint8_t want = off ? 0xeb : 0x7e;
             if ((*jump == 0x7e || *jump == 0xeb) && jump[1] == 0x28 && *jump != want)
             {

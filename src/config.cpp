@@ -151,6 +151,7 @@ namespace pdnet
                 else if (key == "match_nametags") c.matchNametags = _stricmp(value.c_str(), "off") != 0;
                 else if (key == "match_lockon") c.matchLockOn = _stricmp(value.c_str(), "off") != 0;
                 else if (key == "match_idle_timer") c.matchIdleTimer = _stricmp(value.c_str(), "off") != 0;
+                else if (key == "match_capsule_idle_timer") c.matchCapsuleIdleTimer = _stricmp(value.c_str(), "on") == 0;
                 else if (key == "match_stat_damage" && !value.empty()) c.matchStat[0] = (std::clamp)(std::stoi(value), -9, 9);
                 else if (key == "match_stat_speed" && !value.empty()) c.matchStat[1] = (std::clamp)(std::stoi(value), -90, 90);
                 else if (key == "match_stat_homing" && !value.empty()) c.matchStat[2] = (std::clamp)(std::stoi(value), -90, 90);
