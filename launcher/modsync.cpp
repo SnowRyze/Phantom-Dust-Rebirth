@@ -710,12 +710,46 @@ namespace modsync
             return true;
         }
 
+        // A raw URL's file from its page on github.com (blob/<branch>/<path>), whose embedded data has the file's lines
+        // ("rawLines": [...]). First choice (2026-12-14, 4NOM4YCRY on Stable, build 226: raw.githubusercontent.com never
+        // answered, 25 times in a row, each after ~17 s, while github.com did, so the catalog stayed at a 2-day-old copy and
+        // a lobby with the newly added engel couldn't be joined). It is also never stale and costs no API lookup, unlike
+        // GetFreshRaw. False: the old ways are tried.
+        bool GetFromGithubPage(const std::wstring& url, std::string& text)
+        {
+            const std::wstring host = L"https://raw.githubusercontent.com/";
+            if (url.rfind(host, 0) != 0) return false;
+            std::wstring rest = url.substr(host.size()); // owner/repo/branch/path
+            size_t a = rest.find(L'/'), b = a == std::wstring::npos ? a : rest.find(L'/', a + 1);
+            if (b == std::wstring::npos || rest.find(L'?') != std::wstring::npos) return false;
+            std::string page;
+            if (!g_net->get(L"https://github.com/" + rest.substr(0, b) + L"/blob/" + rest.substr(b + 1), page, 8000)) return false;
+            const std::string key = "\"rawLines\":[";
+            size_t i = page.find(key);
+            if (i == std::string::npos) return false;
+            std::string lines;
+            for (i += key.size();;)
+            {
+                i = SkipBlank(page, i);
+                if (i >= page.size()) return false;
+                if (page[i] == ']') break;
+                if (page[i] != '"') return false;
+                lines += JsonString(page, i) + "\n";
+                i = SkipBlank(page, i);
+                if (i < page.size() && page[i] == ',') ++i;
+            }
+            if (lines.empty()) return false;
+            text = lines;
+            g_log(L"mods: catalog read from its page on github.com");
+            return true;
+        }
+
         bool g_catalogRead = false; // this sync read the catalog itself (not an earlier copy)
         std::vector<CatalogEntry> LoadCatalog(const std::wstring& storeDir, const std::wstring& url)
         {
             std::string text;
             bool fetched = false;
-            if (url.rfind(L"https://", 0) == 0) fetched = g_net && (GetFreshRaw(url, text) || g_net->get(url, text, 8000));
+            if (url.rfind(L"https://", 0) == 0) fetched = g_net && (GetFromGithubPage(url, text) || GetFreshRaw(url, text) || g_net->get(url, text, 8000));
             else if (!url.empty()) fetched = !(text = ReadText(url)).empty(); // a local file (testing)
             g_catalogRead = fetched;
             std::wstring cache = storeDir + L"\\catalog.txt";
