@@ -10431,6 +10431,93 @@ namespace pdnet::gamepatches
         return done;
     }
 
+    // ---- frame pacing ----
+    // The game caps itself at 30 frames a second (0x140015e85..0x140015f25): it reads QueryPerformanceCounter, then
+    // loops Sleep(1) until 1/30 s has passed since the last frame, and lets the next frame be shorter if one ran late.
+    // It never asks for a finer timer, so on a PC left at Windows' default (~15.6 ms) one Sleep(1) can take 15.6 ms and
+    // frames come 33, 47, 20, 33 ms apart: stutter, even in the game without Rebirth (an HP 14-dq laptop, 2026-12-12).
+    // pdnet sets the timer to 1 ms as it loads (dllmain.cpp). The limiter's first clock read each frame returns to
+    // 0x140015ec2; the game's QueryPerformanceCounter import goes through FramePacingClock, which notes those reads
+    // and logs once a minute how many frames ran late.
+    namespace
+    {
+        using QpcFn = BOOL(WINAPI*)(LARGE_INTEGER*);
+        QpcFn g_qpc = nullptr;
+        uint8_t* g_limiterRead = nullptr; // 0x140015ec2 in this process
+        struct FrameStats { int64_t last = 0, start = 0, freq = 0, worst = 0, sum = 0; int frames = 0, late = 0; } g_frames;
+
+        BOOL WINAPI FramePacingClock(LARGE_INTEGER* now)
+        {
+            BOOL ok = g_qpc(now);
+            if (ok && _ReturnAddress() == g_limiterRead) // the main thread, once a frame
+            {
+                FrameStats& s = g_frames;
+                int64_t t = now->QuadPart;
+                if (s.last)
+                {
+                    int64_t gap = t - s.last;
+                    s.sum += gap;
+                    ++s.frames;
+                    if (gap > s.worst) s.worst = gap;
+                    if (gap * 1000 > s.freq * 40) ++s.late; // over 40 ms (a 30 fps frame is 33.3)
+                }
+                else s.start = t;
+                s.last = t;
+                if (t - s.start >= s.freq * 60 && s.frames)
+                {
+                    Log(L"frames: %d in %lld s, average %.1f ms, worst %.1f ms, %d over 40 ms",
+                        s.frames, (t - s.start) / s.freq, 1000.0 * s.sum / s.freq / s.frames, 1000.0 * s.worst / s.freq, s.late);
+                    s.start = t; s.sum = s.worst = 0; s.frames = s.late = 0;
+                }
+            }
+            return ok;
+        }
+    }
+
+    bool HookFramePacing()
+    {
+        static std::atomic<bool> done{ false };
+        static std::mutex lock;
+        if (done) return true;
+        std::lock_guard guard(lock);
+        if (done) return true;
+        uint8_t* base = Image();
+        auto nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + reinterpret_cast<IMAGE_DOS_HEADER*>(base)->e_lfanew);
+        auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+        for (auto desc = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress); dir.VirtualAddress && desc->Name; ++desc)
+        {
+            if (!desc->OriginalFirstThunk) continue;
+            auto names = reinterpret_cast<IMAGE_THUNK_DATA*>(base + desc->OriginalFirstThunk);
+            auto slots = reinterpret_cast<IMAGE_THUNK_DATA*>(base + desc->FirstThunk);
+            for (; names->u1.AddressOfData; ++names, ++slots)
+            {
+                if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal) ||
+                    strcmp(reinterpret_cast<IMAGE_IMPORT_BY_NAME*>(base + names->u1.AddressOfData)->Name, "QueryPerformanceCounter") != 0)
+                    continue;
+                if (slots->u1.Function == names->u1.AddressOfData) return false; // not filled in yet
+                // Only this build's limiter: the call right before 0x140015ec2 must be the import's (FF 15 rel32).
+                g_limiterRead = At(0x140015ec2);
+                if (g_limiterRead[-6] != 0xff || g_limiterRead[-5] != 0x15 ||
+                    g_limiterRead + *reinterpret_cast<int32_t*>(g_limiterRead - 4) != reinterpret_cast<uint8_t*>(&slots->u1.Function))
+                {
+                    Log(L"gamepatch: frame pacing: the limiter isn't where expected - frames not logged");
+                    return done = true;
+                }
+                LARGE_INTEGER f;
+                QueryPerformanceFrequency(&f);
+                g_frames.freq = f.QuadPart;
+                g_qpc = reinterpret_cast<QpcFn>(slots->u1.Function);
+                DWORD old;
+                VirtualProtect(&slots->u1.Function, sizeof(ULONG_PTR), PAGE_READWRITE, &old);
+                slots->u1.Function = reinterpret_cast<ULONG_PTR>(&FramePacingClock);
+                VirtualProtect(&slots->u1.Function, sizeof(ULONG_PTR), old, &old);
+                Log(L"gamepatch: frame pacing: timer 1 ms, frame times logged once a minute");
+                return done = true;
+            }
+        }
+        return false;
+    }
+
     bool CapsuleHud(int (&score)[3], char (&todo)[96], char (&own)[96])
     {
         todo[0] = own[0] = 0;

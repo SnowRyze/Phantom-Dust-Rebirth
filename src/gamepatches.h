@@ -21,6 +21,9 @@ namespace pdnet::gamepatches
     // "Rebirth" on the title screen: the game's file opens are hooked (CreateFile2). The title picture loads
     // seconds before Apply runs, so pdlaunch's watcher calls this until it returns true.
     bool HookFileOpens();
+    // The game's frame limiter (30 per second, FUN at 0x140015e3b): a log line a minute of how even the frames were.
+    // False until the game's imports are filled in; call it again.
+    bool HookFramePacing();
     // The B button for the start-up logos, movies and hung match loads: installed as soon as pdnet is in the game, as the logos
     // are over before Apply runs.
     void InstallEarlyHooks();

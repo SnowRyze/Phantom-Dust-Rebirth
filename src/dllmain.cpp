@@ -10,6 +10,8 @@
 #include "log.h"
 #include "pdpl.h"
 #include "../xsapi/xsapi.h"
+#include <timeapi.h>
+#pragma comment(lib, "winmm.lib") // timeBeginPeriod
 
 namespace
 {
@@ -27,6 +29,8 @@ namespace
             GetModuleFileNameW(g_self, path, MAX_PATH);
             pdnet::Log(L"pdnet loaded from %s (pid %lu)%s", path, GetCurrentProcessId(), g_injected ? L", injected by pdlaunch" : L"");
             pdnet::gamepatches::Apply();
+            if (!g_injected) timeBeginPeriod(1); // as PdInjectedInit does (frame pacing)
+            pdnet::gamepatches::HookFramePacing();
 
             if (g_injected)
             {
@@ -63,18 +67,24 @@ namespace
 extern "C" DWORD WINAPI PdInjectedInit(LPVOID)
 {
     g_injected = true;
+    // The game's frame limiter waits with Sleep(1) and never sets a finer timer: at Windows' default (~15.6 ms) frames
+    // come unevenly and the game stutters on some PCs (gamepatches.cpp, frame pacing). 1 ms from the start.
+    timeBeginPeriod(1);
     pdnet::SetFirstXboxActivationHandler(EnsureInitialized);
     std::thread([]
     {
         pdnet::gamepatches::InstallEarlyHooks();
         // The game's DLLs (vccorlib140_app.dll first) load within a moment of the main thread starting; its first
-        // Xbox Live request comes much later. Watch for 60 s at most.
-        for (int ms = 0; ms < 60000 && !pdnet::FirstXboxActivationSeen(); ++ms)
+        // Xbox Live request comes much later. Watch for 60 s at most, every 15 ms: what Sleep(1) gave at the default
+        // timer, before pdnet set it to 1 ms above (1000 checks a second would cost a slow PC at start-up).
+        for (ULONGLONG end = GetTickCount64() + 60000; GetTickCount64() < end && !pdnet::FirstXboxActivationSeen();)
         {
             pdnet::InstallActivationHooks(g_self, true);
             pdnet::gamepatches::HookFileOpens(); // before the title screen loads its picture
-            Sleep(1);
+            pdnet::gamepatches::HookFramePacing();
+            Sleep(15);
         }
+        pdnet::gamepatches::HookFramePacing();
     }).detach();
     return 0;
 }
