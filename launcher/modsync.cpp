@@ -687,12 +687,35 @@ namespace modsync
             return out;
         }
 
+        // raw.githubusercontent.com keeps each file for up to 5 minutes and ignores query strings, so a catalog change
+        // didn't show on a reload or game start soon after it. For a raw URL, ask the API for the branch's newest
+        // commit (one lookup of the 60 an hour) and read the file at that commit, which is never stale. False: the plain
+        // URL is used.
+        bool GetFreshRaw(const std::wstring& url, std::string& text)
+        {
+            const std::wstring host = L"https://raw.githubusercontent.com/";
+            if (url.rfind(host, 0) != 0) return false;
+            std::wstring rest = url.substr(host.size()); // owner/repo/branch/path
+            size_t a = rest.find(L'/'), b = a == std::wstring::npos ? a : rest.find(L'/', a + 1), c = b == std::wstring::npos ? b : rest.find(L'/', b + 1);
+            if (c == std::wstring::npos || rest.find(L'?') != std::wstring::npos) return false;
+            std::string json;
+            if (!g_net->get(L"https://api.github.com/repos/" + rest.substr(0, b) + L"/commits/" + rest.substr(b + 1, c - b - 1), json, 8000)) return false;
+            size_t at = json.find("\"sha\"");                             // the first is the commit's own
+            at = at == std::string::npos ? at : json.find('"', json.find(':', at)); // "sha": "<40 hex>", spaces or not
+            if (at == std::string::npos) return false;
+            std::string sha = json.substr(at + 1, 40);
+            if (sha.size() != 40 || sha.find_first_not_of("0123456789abcdef") != std::string::npos) return false;
+            if (!g_net->get(host + rest.substr(0, b) + L"/" + Wide(sha) + rest.substr(c), text, 8000)) return false;
+            g_log(L"mods: catalog read at commit %.12S", sha.c_str());
+            return true;
+        }
+
         bool g_catalogRead = false; // this sync read the catalog itself (not an earlier copy)
         std::vector<CatalogEntry> LoadCatalog(const std::wstring& storeDir, const std::wstring& url)
         {
             std::string text;
             bool fetched = false;
-            if (url.rfind(L"https://", 0) == 0) fetched = g_net && g_net->get(url, text, 8000);
+            if (url.rfind(L"https://", 0) == 0) fetched = g_net && (GetFreshRaw(url, text) || g_net->get(url, text, 8000));
             else if (!url.empty()) fetched = !(text = ReadText(url)).empty(); // a local file (testing)
             g_catalogRead = fetched;
             std::wstring cache = storeDir + L"\\catalog.txt";
