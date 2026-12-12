@@ -139,9 +139,20 @@ Set-Content $nameFile $Name -Encoding UTF8 -ErrorAction SilentlyContinue
 
 # --- let the game load pdnet from this folder -----------------------------------------------------
 # The game runs in a sandbox; let it read (only) this folder, so it can load pdnet.dll and the settings files.
-Get-ChildItem $kit -Recurse -File | Unblock-File
-& icacls.exe $kit /grant '*S-1-15-2-1:(OI)(CI)(RX)' /T /Q | Out-Null
-if ($LASTEXITCODE -ne 0) { Fail 'Could not give the game read access to this folder (icacls failed). Move the folder somewhere under your user folder and try again.' }
+Get-ChildItem $kit -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
+& icacls.exe $kit /grant '*S-1-15-2-1:(OI)(CI)(RX)' /T /Q 2>&1 | Out-Null
+if ($LASTEXITCODE -ne 0) {
+    # Some file was refused, often one an antivirus blocks (Reason flags remove.ps1). Only the folder and
+    # the files the game loads (dll, ini, bin) must work; Setup carries on without the others.
+    $refused = @()
+    foreach ($f in @(Get-Item $kit) + @(Get-ChildItem $kit -Recurse -File -Include *.dll, *.ini, *.bin)) {
+        & icacls.exe $f.FullName /grant '*S-1-15-2-1:(OI)(CI)(RX)' /Q 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { $refused += $f.Name }
+    }
+    if ($refused) { Fail "Could not give the game read access to $($refused -join ', ') (icacls failed). If your antivirus blocks it, add this folder to its exclusions; otherwise move the folder somewhere under your user folder. Then try again." }
+    Write-Host 'Note: Windows or your antivirus blocked some pdnet files the game does not need (often remove.ps1).' -ForegroundColor Yellow
+    Write-Host 'Setup carries on. If Remove.bat or Collect-Log.bat does not work later, add this folder to your antivirus exclusions.' -ForegroundColor Yellow
+}
 
 Add-Type -TypeDefinition @'
 using System;
