@@ -7,7 +7,7 @@
 #   plugin  only for mods with DLLs under plugins/, after someone has read their source
 #   release=, file=, sha256=  the newest release's tag, download and sha256: filled in every 5 minutes by the repo's
 #           "Mod catalog releases" GitHub Action (and by this app), so games download without GitHub lookups of their own
-map-aquarium    eradication0/phantom-dust-map-aquarium  release=b0.3 file=https://github.com/eradication0/phantom-dust-map-aquarium/releases/download/b0.3/Aquarium.b0.3.zip sha256=96b9ca4fcf17e231558b1873dd7a3761fe671206f986828964f88fe86e3b4e6e
+map-aquarium    eradication0/phantom-dust-map-aquarium  release=b0.4 file=https://github.com/eradication0/phantom-dust-map-aquarium/releases/download/b0.4/Aquarium.b0.4.zip sha256=d1a5a2f8dc58f7737a8a043218d1b492d4a28cd3d9ebd50c5d4798e2adfe5bdc
 map-construct   Slowpooch/PhantomDustConstructMap  release=0.8.8 file=https://github.com/Slowpooch/PhantomDustConstructMap/releases/download/0.8.8/Construct.0.8.8.zip sha256=619c92aca6f822d79256044b02b129d5eda869fa174f8e4d8b1873d6159709e6
 map-ascension   eat872338/phantom-dust-map-ascension  release=0.4 file=https://github.com/eat872338/phantom-dust-map-ascension/releases/download/0.4/Ascension.0.4.zip sha256=81cf89add7ed937bced96bc1ef7e84f27469c47a4b43ca80123d937c3d8053fd
 ashes2dust      toafster/phantomdust-ashes2dust  release=v2.1.11 file=https://github.com/toafster/phantomdust-ashes2dust/releases/download/v2.1.11/Ashes2Dust-v2.1.11.zip sha256=405119a1c58f47da04b5480b1f2c47708dc0321d6cac418406bface376920755
@@ -15,4 +15,4 @@ station         McLyntree/PD_Station  release=v0.2.0-gb file=https://github.com/
 svs-oil-rig     SnowRyze/SvS-Oil-Rig  release=0.4 file=https://github.com/SnowRyze/SvS-Oil-Rig/releases/download/0.4/SvS_Oil_Rig.0.4.zip sha256=6dde1413c531ea8d0bc78099123e69136dc658ba499dfc5d57faa2c9a28f11ca
 butterfly       eat872338/pd_butterfly  release=0.4.2 file=https://github.com/eat872338/pd_butterfly/releases/download/0.4.2/butterfly.0.4.2.zip sha256=6a2cdc2b4e0374bfe52155c4b981c683ca543476cc777bfacd54e134da52ac77
 octagon         SurrealSam2/PD_Octagon  release=0.3 file=https://github.com/SurrealSam2/PD_Octagon/releases/download/0.3/Octagon.0.3.zip sha256=c0687fa29aec8b7109382d5b21859d44450fd0dc0ec0d05e48b29f23ad4eea2e
-engel           eat872338/pd_engel  release=0.4.1.1 file=https://github.com/eat872338/pd_engel/releases/download/0.4.1.1/engel.0.4.1.1.zip sha256=0896c073a7ac2b9759ded644f781dc24675906253bca8ee548f05de1677e58fc
+engel           eat872338/pd_engel  release=0.4.1.2 file=https://github.com/eat872338/pd_engel/releases/download/0.4.1.2/engel.0.4.1.2.zip sha256=82ac24221ad69d6f442a9cd8f01010acfa7a97174dabe296c1e8312d69f2f6ad
