@@ -15,4 +15,4 @@ station         McLyntree/PD_Station  release=v0.2.0-gb file=https://github.com/
 svs-oil-rig     SnowRyze/SvS-Oil-Rig  release=0.4 file=https://github.com/SnowRyze/SvS-Oil-Rig/releases/download/0.4/SvS_Oil_Rig.0.4.zip sha256=6dde1413c531ea8d0bc78099123e69136dc658ba499dfc5d57faa2c9a28f11ca
 butterfly       eat872338/pd_butterfly  release=0.4.2 file=https://github.com/eat872338/pd_butterfly/releases/download/0.4.2/butterfly.0.4.2.zip sha256=6a2cdc2b4e0374bfe52155c4b981c683ca543476cc777bfacd54e134da52ac77
 octagon         SurrealSam2/PD_Octagon  release=0.3 file=https://github.com/SurrealSam2/PD_Octagon/releases/download/0.3/Octagon.0.3.zip sha256=c0687fa29aec8b7109382d5b21859d44450fd0dc0ec0d05e48b29f23ad4eea2e
-engel           eat872338/pd_engel  release=0.3 file=https://github.com/eat872338/pd_engel/releases/download/0.3/engel.0.3.zip sha256=662f144abeb7978c79ea78244ef3fa4cc100ce159b0b3ff205c2babe6bbd335f
+engel           eat872338/pd_engel  release=0.4 file=https://github.com/eat872338/pd_engel/releases/download/0.4/engel.0.4.zip sha256=ed31b04f6480821391121d823729614c10c4a7e7dcaf8c050211462fd0f9c58a
