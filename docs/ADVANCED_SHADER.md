@@ -1,6 +1,6 @@
 # Advanced Shader (custom maps only)
 
-Status: the Rebirth side works in game (2026-12-15): normal maps lit by the sun, light map + sun shadow, emission, per-texture scrolling, distortion, see-through and glow. The add-on side is next. Rebirth branch `advanced-shader`, based on SnowRyze's `stable` (c933239). It will ship as a Stable update of Rebirth plus an add-on release.
+Status: the Rebirth side works in game (2026-12-15): normal maps lit by the sun, light map + sun shadow, emission, per-texture scrolling, distortion, see-through and glow. The add-on side is next. Rebirth: branch `advanced-shader-stable` on the fork (eradication0), based on SnowRyze's `stable` 17.0.16 (6cf6602), pull request to `stable` 2026-12-15. It ships as a Stable update of Rebirth plus an add-on release.
 
 ## Decisions (kept unless they cause problems)
 
