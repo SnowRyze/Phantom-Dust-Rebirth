@@ -11,6 +11,9 @@ namespace pdnet::gamepatches
     // Sends a call in the game's code at `site` (a 5-byte call or jump to `target`, both Ghidra addresses) to `hook` instead.
     // False, with nothing changed, if the code there isn't that call.
     bool HookCall(uint64_t site, uint64_t target, void* hook);
+    // Sends the function at `ghidra` to `hook` when it starts with `start` (at least 5 position-independent bytes, which
+    // the returned trampoline runs before continuing in the original). Null, with nothing changed, otherwise.
+    void* InlineHookAt(uint64_t ghidra, const std::vector<uint8_t>& start, void* hook, const wchar_t* name);
 
     // "Rebirth" on the title screen: the game's file opens are hooked (CreateFile2). The title picture loads
     // seconds before Apply runs, so pdlaunch's watcher calls this until it returns true.
