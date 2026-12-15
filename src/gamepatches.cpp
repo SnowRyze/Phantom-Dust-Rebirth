@@ -13,6 +13,7 @@
 #include "mods.h"
 #include "variants.h"
 #include "p2p.h"
+#include "advshader.h"
 #include <fstream>
 #include <winrt/Windows.ApplicationModel.Core.h>
 #include <winrt/Windows.UI.Core.h>
@@ -8341,6 +8342,11 @@ namespace pdnet::gamepatches
         return done;
     }
 
+    void* InlineHookAt(uint64_t ghidra, const std::vector<uint8_t>& start, void* hook, const wchar_t* name)
+    {
+        return InlineHookBytes(ghidra, start, start, hook, name);
+    }
+
     bool HookCall(uint64_t siteAddress, uint64_t target, void* hook)
     {
         uint8_t* site = At(siteAddress);
@@ -8821,6 +8827,7 @@ namespace pdnet::gamepatches
             WatchPeerDrops();
             FixReplacedPeers();
             MovingObjects();     // 2-60 / 2-61 for custom stages
+            advshader::Install(); // the LBTSADV material shader for custom maps
             labtests::Install(); // the dead camera and Theatre playback
             film::Start();       // Theatre films: every online match is recorded
             {
