@@ -499,7 +499,7 @@ namespace pdnet::discord
         {
             auto stored = l.attributes.find("PD_RATED");
             int rated = stored != l.attributes.end() && !stored->second.empty() ? atoi(stored->second.c_str()) : SearchNumber(l, L"ratinglimit");
-            text += (text.empty() ? "" : " \xC2\xB7 ") + std::string(rated > 0 ? "Rated" : "Unrated"); // no setting at all: unrated
+            text += (text.empty() ? "" : " \xC2\xB7 ") + std::string(rated >= 2 ? "Tournament" : rated > 0 ? "Rated" : "Unrated"); // no setting at all: unrated
         }
         return text;
     }
@@ -518,7 +518,7 @@ namespace pdnet::discord
             {
                 auto stored = l.attributes.find("PD_RATED");
                 int rated = stored != l.attributes.end() && !stored->second.empty() ? atoi(stored->second.c_str()) : SearchNumber(l, L"ratinglimit");
-                parts.push_back(rated > 0 ? "Rated" : "Unrated");
+                parts.push_back(rated >= 2 ? "Tournament" : rated > 0 ? "Rated" : "Unrated");
             }
             if (rule >= 0 && rule < static_cast<int>(std::size(kRules))) parts.push_back(kRules[rule]);
             if (type >= 0 && type < static_cast<int>(std::size(kTypes))) parts.push_back(kTypes[type]);
