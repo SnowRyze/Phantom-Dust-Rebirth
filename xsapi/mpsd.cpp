@@ -930,7 +930,7 @@ namespace pdnet::mpsd
         handle.id = LobbyIdFor(key);
         if (doc.search) handle.created = doc.search->created;
         if (!Ticks(handle.created)) handle.created = winrt::clock::now();
-        if (auto limit = handle.numbers.find(L"ratinglimit"); limit != handle.numbers.end()) doc.rated = limit->second != 0 ? 1 : 0;
+        if (auto limit = handle.numbers.find(L"ratinglimit"); limit != handle.numbers.end()) doc.rated = limit->second >= 2 ? 2 : limit->second != 0 ? 1 : 0; // 2: Tournament
         doc.search = std::move(handle);
         if (doc.shared && lobbies::Available())
         {
@@ -1072,7 +1072,7 @@ namespace pdnet::scores
             if (s->rated >= 0) return s->rated; // also while a match runs (the game clears the search handle then)
             if (!s->search) continue;
             auto it = s->search->numbers.find(L"ratinglimit");
-            if (it != s->search->numbers.end()) return it->second != 0 ? 1 : 0;
+            if (it != s->search->numbers.end()) return it->second >= 2 ? 2 : it->second != 0 ? 1 : 0;
         }
         return -1;
     }

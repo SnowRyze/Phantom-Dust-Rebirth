@@ -14,6 +14,7 @@
 #include "variants.h"
 #include "p2p.h"
 #include "advshader.h"
+#include "tournament.h"
 #include <fstream>
 #include <winrt/Windows.ApplicationModel.Core.h>
 #include <winrt/Windows.UI.Core.h>
@@ -1544,7 +1545,7 @@ namespace pdnet::gamepatches
             { "Change the settings for the game session.\nSelect rating restrictions.",
               "Change the settings for the game session.\nRated: matches change ratings." },
             { "Your Rating: %d\n\nIf a rating limit is selected, only those 200 above or\nbelow your rating will be allowed to join.",
-              "Your Rating: %d\n\nRated: each match changes your rating.\nUnrated: your rating stays as it is." },
+              "Your Rating: %d\n\nRated: matches change your rating.\nTournament: the Tournament board.\nUnrated: no change." }, // at most the original's length
             { "Create conditions for game session search.\nSelect whether or not to look for games with rating restrictions.",
               "Create conditions for game session search.\nLook for rated or unrated games." },
         };
@@ -1590,6 +1591,10 @@ namespace pdnet::gamepatches
             {
                 auto code = reinterpret_cast<uint32_t*>(script);
                 constexpr uint32_t kHandlers[4] = { 0x30F8 / 4, 0x3124 / 4, 0x3150 / 4, 0x317C / 4 };
+                // The fifth item's handler (the Tournament item, HookedAddItem) stores board 1 (Ratings - Friends; the
+                // Leaderboard stand-in answers it with the Tournament board) instead of 5.
+                constexpr uint32_t kFifth = 0x31A8 / 4;
+                if (code[kFifth] == (0x000Eu | 5u << 16) && (code[kFifth + 1] & 0xffff) == 0x0103) code[kFifth] = 0x000Eu | 1u << 16;
                 if (code[kHandlers[0]] == (0x000Eu | 3u << 16) && code[kHandlers[3]] == (0x000Eu | 12u << 16)) return 1; // done before
                 for (int b = 0; b < 4; ++b)
                     if (code[kHandlers[b]] != (0x000Eu | static_cast<uint32_t>(b + 1) << 16) || (code[kHandlers[b] + 1] & 0xffff) != 0x0103) return 0; // push N ; call-label (store the board)
@@ -1643,6 +1648,16 @@ namespace pdnet::gamepatches
                 {
                     // Only the scoreboard menu adds $LEADERBOARD_ items.
                     if (GetConfig().scoreboard && strncmp(text, "$LEADERBOARD_", 13) == 0 && atoi(text + 13) % 3 != 0) return 0; // Friends / Favorites
+                    // While a tournament is on (src/tournament.h): a fifth item, the Tournament board (its handler stores board 1,
+                    // PatchScoreboardMenu), after the last board.
+                    if (GetConfig().scoreboard && GetConfig().ratedLobbies && strcmp(text, "$LEADERBOARD_12") == 0 && tournament::Active())
+                    {
+                        int64_t result = g_addItem(args);
+                        int64_t item[8] = { reinterpret_cast<int64_t>("Tournament") };
+                        g_addItem(item);
+                        Log(L"gamepatch: scoreboard: Tournament item added");
+                        return result;
+                    }
                     if (g_testPicking == kPickingOpponentArsenal && strcmp(text, "Select an arsenal.") == 0) // livearsel, the AI's pick in Test Arsenal
                     {
                         int64_t renamed[8];
@@ -1751,6 +1766,12 @@ namespace pdnet::gamepatches
         int64_t g_matchStartChange = 0;
         bool g_matchStarted = false;
         std::atomic<bool> g_matchWon{ false };
+        // Tournament matches (the Rating option's third value, src/tournament.h): this PC's player's revives this match
+        // (HookedUseBody); the match's result goes to the Tournament board at its end (RecordTournamentMatch).
+        std::atomic<int> g_matchRevives{ 0 };
+        int32_t& RatingOption() { return *reinterpret_cast<int32_t*>(At(0x14051c0e0)); } // create-session Rating: 0 Unrated, 1 Rated, 2 Tournament
+        int LocalSlot() { return *reinterpret_cast<int32_t*>(At(0x1404bbe00)); }
+        void RecordTournamentMatch(); // (below)
 
         int64_t HookedApplyRating(int64_t a, int64_t change, int64_t c, int64_t d, int64_t e, int64_t f)
         {
@@ -1761,10 +1782,13 @@ namespace pdnet::gamepatches
                 g_matchStartChange = change;
                 g_matchStarted = true;
                 g_matchWon = false;
+                g_matchRevives = 0;
             }
-            else if (atEnd && g_matchStarted)
+            bool finished = false;
+            if (atEnd && g_matchStarted)
             {
                 g_matchStarted = false;
+                finished = true;
                 int64_t net = g_matchStartChange + change, wanted = net;
                 if (g_matchWon && net < 1) wanted = 1;
                 if (!g_matchWon && net > -1) wanted = -1;
@@ -1783,21 +1807,81 @@ namespace pdnet::gamepatches
                 Log(L"gamepatch: rating change %lld not applied (battle against an AI)", change);
                 return g_applyRating(a, 0, c, d, e, f);
             }
-            // Gameplay mods no longer make a match Unrated (2026-12-04): the lobby's Rating option decides.
-            if (rated != 1 && rated != 2)
-            {
-                Log(L"gamepatch: rating change %lld not applied (%s match)", change, rated == 0 ? L"Unrated" : L"unknown -> Unrated");
-                change = 0;
-            }
-            else if (rated == 1) Log(L"gamepatch: rating change %lld (Rated match)", change);
+            // Gameplay mods no longer make a match Unrated (2026-12-04): the lobby's Rating option decides. A Tournament
+            // match leaves the rating alone: it counts on the Tournament board (RecordTournamentMatch).
+            if (rated == 2) Log(L"gamepatch: rating change %lld not applied (Tournament match: the Tournament board counts it)", change);
+            else if (rated != 1) Log(L"gamepatch: rating change %lld not applied (%s match)", change, rated == 0 ? L"Unrated" : L"unknown -> Unrated");
+            else Log(L"gamepatch: rating change %lld (Rated match)", change);
+            if (rated != 1) change = 0;
             int64_t result = g_applyRating(a, change, c, d, e, f);
             if (atEnd && gamepatches::MultiplayerProfile())
             {
                 static const char* kModes[] = { "BattleRoyaleWin", "TagTeamWin", "OneOnOneWin" };
                 int type = *reinterpret_cast<int32_t*>(At(0x1405277b4));
                 scores::MatchPlayed(type >= 0 && type < 3 ? kModes[type] : "", gamepatches::SavedRating());
+                if (finished && rated == 2) RecordTournamentMatch();
             }
             return result;
+        }
+
+        // A Tournament match's end on this PC: this PC's player's result, kills and revives go to the Tournament board.
+        // Kills: the game's kill table (0x1404bc970, int [killer][victim], 4 x 4: each PC counts its own player's downs
+        // (FUN_140250... at 0x140250c29) and the KilledCount stream (23) brings the others'), this player's row without
+        // the diagonal (their own falls), as the game's results count them (FUN_140212940). A win: the game's win event
+        // (NoteMatchWin); a draw: no win event and no winner (0x1404bbe04 = -1); otherwise a loss.
+        void RecordTournamentMatch()
+        {
+            if (!tournament::Active())
+            {
+                Log(L"tournament: match not counted - no tournament is on now");
+                return;
+            }
+            int me = LocalSlot();
+            if (me < 0 || me > 3)
+            {
+                Log(L"tournament: match not counted - this PC's player slot is %d", me);
+                return;
+            }
+            auto table = reinterpret_cast<const int32_t*>(At(0x1404bc970));
+            scores::TournamentStats m;
+            for (int victim = 0; victim < 4; ++victim)
+                if (victim != me && table[me * 4 + victim] > 0) m.kills += table[me * 4 + victim];
+            int winner = *reinterpret_cast<int32_t*>(At(0x1404bbe04));
+            bool won = g_matchWon;
+            m.wins = won ? 1 : 0;
+            m.draws = !won && winner == -1 ? 1 : 0;
+            m.losses = !won && !m.draws ? 1 : 0;
+            m.revives = g_matchRevives;
+            Log(L"tournament: match result %s, %d kill(s), %d revive(s) (slot %d, winner %d) - sent to the Tournament board",
+                won ? L"win" : m.draws ? L"draw" : L"loss", m.kills, m.revives, me, winner);
+            scores::AddTournamentResult(m);
+        }
+
+        // Revives: using a downed teammate's body from the hand (FUN_140261de0 with the hand entry, called at 0x1402519b9
+        // on the PC of the player using it; online it sends PlayerRevive). Entry +0x3c: the body's owner (match slot; -1:
+        // none, e.g. Capture the Capsule's capsule), +0x28: the player object using it (+0x14 slot, +0x1c team).
+        using UseBodyFn = void (*)(uint8_t* entry);
+        bool IsRevive(uint8_t* entry)
+        {
+            __try
+            {
+                int owner = *reinterpret_cast<int32_t*>(entry + 0x3c);
+                uint8_t* user = *reinterpret_cast<uint8_t**>(entry + 0x28);
+                if (owner < 0 || owner > 3 || !user) return false;
+                int slot = *reinterpret_cast<int32_t*>(user + 0x14);
+                uint8_t* body = *reinterpret_cast<uint8_t**>(At(0x1404bc9d8) + owner * 8);
+                return slot == LocalSlot() && owner != slot && body && *reinterpret_cast<int32_t*>(body + 0x1c) == *reinterpret_cast<int32_t*>(user + 0x1c);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+        void HookedUseBody(uint8_t* entry)
+        {
+            if (entry && g_matchStarted && IsRevive(entry))
+                Log(L"tournament: this player revived slot %d (%d this match)", *reinterpret_cast<int32_t*>(entry + 0x3c), ++g_matchRevives);
+            reinterpret_cast<UseBodyFn>(At(0x140261de0))(entry);
         }
         void RatedLobbies()
         {
@@ -1818,6 +1902,29 @@ namespace pdnet::gamepatches
                 return;
             }
             Log(L"gamepatch: Rated lobbies ready (the lobby's Rating option: Unrated / Rated, any rule)");
+        }
+
+
+        // The Create Game Session / lobby picker (FUN_140183010: this, type step, rule step, Rating step, private step;
+        // called at 0x140213c75). The Rating row: Unrated / Rated / Tournament (2, only while a tournament is on). The
+        // game's own step ((rating + 2 + step) % 2, also on every other row's change) knows two values, so 2 is kept
+        // around it. (On master this is part of Capture the Capsule's HookedTypePicker.)
+        using TypePickerFn = void (*)(int64_t self, int typeStep, int ruleStep, int ratingStep, int privateStep);
+        void HookedTypePicker(int64_t self, int typeStep, int ruleStep, int ratingStep, int privateStep)
+        {
+            int32_t& rating = RatingOption();
+            if (ratingStep != 0)
+            {
+                int count = tournament::Active() ? 3 : 2;
+                int now = (std::clamp)(static_cast<int>(rating), 0, count - 1);
+                rating = (now + (ratingStep > 0 ? 1 : count - 1)) % count;
+                Log(L"gamepatch: Rating option: %s", rating == 2 ? L"Tournament" : rating ? L"Rated" : L"Unrated");
+                if (typeStep == 0 && ruleStep == 0 && privateStep == 0) return;
+                ratingStep = 0;
+            }
+            bool tourney = rating == 2;
+            reinterpret_cast<TypePickerFn>(At(0x140183010))(self, typeStep, ruleStep, ratingStep, privateStep);
+            if (tourney) rating = 2;
         }
 
         // The shop's Online Store item (multiplayer only; Xbox store, dead without Xbox Live) becomes Max Credits &
@@ -4506,13 +4613,91 @@ namespace pdnet::gamepatches
             if (!modTag.empty())
             {
                 size_t n = mods::Count(modTag);
-                sprintf_s(out, size, "%s (%s%zu mod%s%s)", rule, rated == 1 ? "Rated, " : rated == 0 ? "Unrated, " : "", n, n == 1 ? "" : "s", restart);
+                sprintf_s(out, size, "%s (%s%zu mod%s%s)", rule, rated == 2 ? "Tournament, " : rated == 1 ? "Rated, " : rated == 0 ? "Unrated, " : "", n, n == 1 ? "" : "s", restart);
                 return true;
             }
             if (rated < 0 && !*restart) return false;
             if (rated < 0) sprintf_s(out, size, "%s (no mods%s)", rule, restart);
-            else sprintf_s(out, size, "%s (%s%s)", rule, rated ? "Rated" : "Unrated", *restart ? ", no mods, restart to join" : "");
+            else sprintf_s(out, size, "%s (%s%s)", rule, rated == 2 ? "Tournament" : rated ? "Rated" : "Unrated", *restart ? ", no mods, restart to join" : "");
             return true;
+        }
+
+        // ---- Tournament (src/tournament.h) ----
+        // The create-session Rating row's value comes from session command 45 (0x140213cb0, the rating global
+        // 0x14051c0e0), whose script shows "No Restrictions" (0, Unrated) or "With Restrictions" (1, Rated) and nothing
+        // for anything else: 2 (Tournament) is read as 1 there and its "Rated" drawn as "Tournament" (TournamentText).
+        // The match's search handle takes the global itself (ratinglimit 2: FUN_140182... at 0x140182cb6).
+        SessionCommandFn g_ratingGet = nullptr;
+        int64_t HookedRatingGet(int32_t* args)
+        {
+            int64_t value = g_ratingGet(args);
+            return value >= 2 ? 1 : value;
+        }
+
+        // The Tournament board's texts in the scoreboard (menu 41) while it is the page on screen (scores::TournamentShown):
+        // its rows come as the Ratings board's ("\a64c%d\f\a164w%s\f\a432r%6d\f" rank, name, wins, then
+        // "\a500r%6d\f" Total Wins), drawn here as Rank, Player, W, L, D, Kills, Revives; the header and title to match.
+        // 0: not one of them; 1: draw `out`; 2: draw nothing.
+        bool Starts(const char* text, const char* start) { return strncmp(text, start, strlen(start)) == 0; }
+        int TournamentText(int64_t* args, int64_t* out)
+        {
+            if (!args) return 0;
+            char format[96];
+            if (!CopyString(reinterpret_cast<const char*>(args[2]), format, sizeof(format))) return 0;
+            memcpy(out, args, 8 * sizeof(int64_t));
+            // The create-session Rating row: "\a230wRating\f\a1#\a240c%s\f\a0#" with "Rated" (kRatedTexts).
+            if (RatingOption() == 2 && strstr(format, "Rating") && strstr(format, "%s"))
+            {
+                char value[24];
+                if (CopyString(reinterpret_cast<const char*>(args[3]), value, sizeof(value)) && strcmp(value, "Rated") == 0)
+                {
+                    out[3] = reinterpret_cast<int64_t>("Tournament");
+                    return 1;
+                }
+                return 0;
+            }
+            if (CurrentMenu(MenuManager()) != kRankingMenu || !scores::TournamentShown()) return 0;
+            static char texts[16][192];
+            static int next = 0;
+            if (Starts(format, "\a64c%d\f") || Starts(format, "\a80c%d\f"))
+            {
+                char name[64] = "";
+                CopyString(reinterpret_cast<const char*>(args[4]), name, sizeof(name));
+                scores::TournamentRow row;
+                if (!scores::ShownTournamentRow(static_cast<uint32_t>(args[3]), name, row)) return 0;
+                std::string escaped; // the text is the game's format: a % in a name is doubled
+                for (const char* c = name; *c; ++c) escaped += *c == '%' ? std::string("%%") : std::string(1, *c);
+                char* text = texts[next++ % 16];
+                sprintf_s(text, 192, "\a40c%u\f\a76w%s\f\a330r%d\f\a385r%d\f\a440r%d\f\a500r%d\f\a560r%d\f", row.rank, escaped.c_str(),
+                    row.stats.wins, row.stats.losses, row.stats.draws, row.stats.kills, row.stats.revives);
+                out[2] = reinterpret_cast<int64_t>(text);
+                return 1;
+            }
+            if (Starts(format, "\a500r%")) return 2; // Total Wins: in the row's own text now
+            if (strcmp(format, "$MSG_LIVE_RANK_LIST0_TAG") == 0 || (strstr(format, "Rank") && strstr(format, "Player")))
+            {
+                out[2] = reinterpret_cast<int64_t>("\a20s\a40cRank\f\a76wPlayer\f\a330rW\f\a385rL\f\a440rD\f\a500rKills\f\a560rRevives\f");
+                return 1;
+            }
+            if (Starts(format, "\a500c%s")) // the board's title (DRAW_BTITLE)
+            {
+                static char title[80];
+                std::string name = tournament::Name();
+                sprintf_s(title, "%s", name.empty() ? "Tournament" : ("Tournament: " + name).c_str());
+                out[3] = reinterpret_cast<int64_t>(title);
+                return 1;
+            }
+            return 0;
+        }
+
+        // Installed with the Rated lobbies (rated_lobbies=on) and the scoreboard (scoreboard=on).
+        void TournamentHooks()
+        {
+            bool revives = HookCall(0x1402519b9, 0x140261de0, reinterpret_cast<void*>(&HookedUseBody));
+            bool option = WrapCommand<SessionCommandFn>(0x1403f1150 + 45 * 8, 0x140213cb0, &HookedRatingGet, g_ratingGet, L"Rating option (Tournament)");
+            option = HookCall(0x140213c75, 0x140183010, reinterpret_cast<void*>(&HookedTypePicker)) && option;
+            tournament::Start();
+            Log(L"gamepatch: Tournament: Rating option %s, revive count %s", option ? L"ready" : L"NOT hooked", revives ? L"hooked" : L"NOT hooked");
         }
 
         // Character select (livecharasel, menu 46): "COLOR \a1f%d" shows a number for each of a character's 4 colours.
@@ -4679,6 +4864,8 @@ namespace pdnet::gamepatches
         {
             if (int64_t row[8]; CaseRowText(args, row)) return g_drawText(row);
             if (int64_t named[8]; ColourNameText(args, named)) return g_drawText(named);
+            if (int64_t tourney[8]; GetConfig().ratedLobbies && GetConfig().scoreboard)
+                if (int t = TournamentText(args, tourney)) return t == 2 ? 0 : g_drawText(tourney);
             int menu = CurrentMenu(MenuManager());
             if (args && GetConfig().ratedLobbies && (menu == kSessionListMenu || menu == kLobbyMenu))
             {
@@ -8861,6 +9048,7 @@ namespace pdnet::gamepatches
             QuickJoinLabels();
             if (GetConfig().shopMaxOut) ShopMaxOut();
             if (GetConfig().ratedLobbies) RatedLobbies();
+            if (GetConfig().ratedLobbies && GetConfig().scoreboard) TournamentHooks();
             if (GetConfig().ratedLobbies && !g_drawText) WrapCommand<MenuCommandFn>(0x1403eefe0 + 23 * 8, 0x140207840, &HookedDrawText, g_drawText, L"session info rated text");
             RenameAtLoad(); // "Xbox Live" -> "Online" before a script runs
             MenuTextPatches(GetConfig().ratedLobbies, GetConfig().scoreboard); // also "Xbox Live" -> "Online" in scripts already loaded

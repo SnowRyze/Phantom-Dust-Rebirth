@@ -7,6 +7,8 @@
 #include <future>
 #include <mutex>
 #include <set>
+#include <tuple>
+#include <algorithm>
 
 #ifdef PDNET_NO_EOS
 
@@ -18,6 +20,8 @@ namespace pdnet::scores
     std::vector<Record> Ranks(const std::string&) { return {}; }
     std::map<std::string, std::string> DisplayNames(const std::vector<std::string>&) { return {}; }
     std::map<std::string, int32_t> UserScores(const std::string&, const std::vector<std::string>&) { return {}; }
+    void AddTournamentResult(const TournamentStats&) {}
+    std::vector<TournamentRow> TournamentRows() { return {}; }
 }
 
 #else
@@ -352,6 +356,102 @@ namespace pdnet::scores
             api.EOS_Leaderboards_QueryLeaderboardUserScores(boards, &o, done, &Pending<EOS_Leaderboards_OnQueryLeaderboardUserScoresCompleteCallbackInfo>::Thunk);
         });
     }
+
+    namespace
+    {
+        constexpr const char* kTourneyWins = "TournamentWins"; // also the leaderboard's id
+        constexpr const char* kTourneyStats[] = { "TournamentLosses", "TournamentDraws", "TournamentKills", "TournamentRevives" };
+        struct TourneyCache { std::vector<TournamentRow> rows; uint64_t at = 0; };
+        TourneyCache g_tourney;
+    }
+
+    void AddTournamentResult(const TournamentStats& m)
+    {
+        if (!GetConfig().scoreboard || !eos::SignedIn()) return;
+        SubmitName();
+        Ingest({ { kTourneyWins, m.wins }, { kTourneyStats[0], m.losses }, { kTourneyStats[1], m.draws }, { kTourneyStats[2], m.kills }, { kTourneyStats[3], m.revives } });
+        std::lock_guard guard(g_lock);
+        g_ranks.erase(kTourneyWins);
+        g_tourney = {};
+    }
+
+    std::vector<TournamentRow> TournamentRows()
+    {
+        {
+            std::lock_guard guard(g_lock);
+            if (g_tourney.at && GetTickCount64() - g_tourney.at < 20000) return g_tourney.rows;
+        }
+        std::vector<TournamentRow> rows;
+        std::vector<std::string> ids;
+        for (auto& r : Ranks(kTourneyWins))
+        {
+            TournamentRow row;
+            row.userId = r.userId;
+            row.name = r.name;
+            row.me = r.me;
+            row.stats.wins = r.score;
+            rows.push_back(std::move(row));
+            ids.push_back(r.userId);
+        }
+        int TournamentStats::* fields[] = { &TournamentStats::losses, &TournamentStats::draws, &TournamentStats::kills, &TournamentStats::revives };
+        for (int s = 0; s < 4; ++s)
+        {
+            std::map<std::string, int32_t> values;
+            for (size_t at = 0; at < ids.size(); at += 100)
+                values.merge(UserScores(kTourneyStats[s], std::vector<std::string>(ids.begin() + at, ids.begin() + (std::min)(ids.size(), at + 100))));
+            for (auto& row : rows)
+                if (auto it = values.find(row.userId); it != values.end()) row.stats.*fields[s] = it->second;
+        }
+        std::erase_if(rows, [](const TournamentRow& r)
+        {
+            return r.stats.wins == 0 && r.stats.losses == 0 && r.stats.draws == 0 && r.stats.kills == 0 && r.stats.revives == 0;
+        });
+        auto key = [](const TournamentRow& r) { return std::make_tuple(-r.stats.wins, r.stats.losses, -r.stats.draws, -r.stats.kills); };
+        std::stable_sort(rows.begin(), rows.end(), [&](const TournamentRow& a, const TournamentRow& b) { return key(a) < key(b); });
+        for (size_t i = 0; i < rows.size(); ++i)
+            rows[i].rank = i > 0 && key(rows[i]) == key(rows[i - 1]) ? rows[i - 1].rank : static_cast<uint32_t>(i + 1);
+        Log(L"scores: Tournament board: %zu player(s)", rows.size());
+        std::lock_guard guard(g_lock);
+        g_tourney = { rows, GetTickCount64() };
+        return rows;
+    }
 }
 
 #endif
+
+namespace pdnet::scores
+{
+    namespace
+    {
+        std::mutex g_shownLock;
+        bool g_tournamentShown = false;
+        std::vector<TournamentRow> g_shownRows;
+    }
+
+    void SetTournamentShown(bool shown, std::vector<TournamentRow> rows)
+    {
+        std::lock_guard guard(g_shownLock);
+        g_tournamentShown = shown;
+        g_shownRows = std::move(rows);
+    }
+
+    bool TournamentShown()
+    {
+        std::lock_guard guard(g_shownLock);
+        return g_tournamentShown;
+    }
+
+    bool ShownTournamentRow(uint32_t rank, const char* name, TournamentRow& row)
+    {
+        std::lock_guard guard(g_shownLock);
+        const TournamentRow* byRank = nullptr;
+        for (auto& r : g_shownRows)
+        {
+            if (r.rank != rank) continue;
+            if (name && r.name == name) { row = r; return true; }
+            if (!byRank) byRank = &r;
+        }
+        if (byRank) row = *byRank;
+        return byRank != nullptr;
+    }
+}

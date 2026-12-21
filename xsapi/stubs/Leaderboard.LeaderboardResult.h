@@ -19,9 +19,10 @@ namespace winrt::Microsoft::Xbox::Services::Leaderboard::implementation
         // `board`: the game's leaderboard name (CurrentMPRanking, BattleRoyaleWin, TagTeamWin, OneOnOneWin), also the
         // EOS leaderboard id. `skipToXuid` non-empty: the page that holds that player (from the top if they're not on
         // the board); otherwise the page starting at `skipToRank` (1 = top; 0 counts as 1). `columns`: extra stats
-        // shown after the board's own (the rating board always gets TotalWin).
+        // shown after the board's own (the rating board always gets TotalWin). `social`: asked for a social group (the
+        // Friends / Favorites views): the Ratings one is the Tournament board while a tournament is on.
         static Microsoft::Xbox::Services::Leaderboard::LeaderboardResult Page(const wchar_t* why, hstring const& board, hstring const& skipToXuid, uint32_t skipToRank, uint32_t maxItems,
-                                                                              Windows::Foundation::Collections::IVectorView<hstring> const& columns = nullptr);
+                                                                              Windows::Foundation::Collections::IVectorView<hstring> const& columns = nullptr, bool social = false);
 
         hstring DisplayName() { return hstring{ m_board }; }
         uint32_t TotalRowCount() { return static_cast<uint32_t>(m_all.size()); }

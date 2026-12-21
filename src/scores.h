@@ -40,8 +40,31 @@ namespace pdnet::scores
     // (up to ~12 s). Empty if EOS is signed out or the leaderboard is missing.
     std::vector<Record> Ranks(const std::string& leaderboard);
 
-    // The game session this PC is in: 1 = Rated, 0 = Unrated (its Rating option: search handle ratinglimit),
-    // -1 = no session with that setting found. Implemented in xsapi/mpsd.cpp.
+    // The Tournament board (src/tournament.h): five Sum stats per player, ranked by the leaderboard on TournamentWins.
+    // EOS Developer Portal: stats TournamentWins, TournamentLosses, TournamentDraws, TournamentKills, TournamentRevives
+    // (all Sum) and a leaderboard TournamentWins on the stat TournamentWins (Sum, descending).
+    struct TournamentStats { int wins = 0, losses = 0, draws = 0, kills = 0, revives = 0; };
+    // A finished Tournament match of this PC's player: adds it to their five stats (asynchronous).
+    void AddTournamentResult(const TournamentStats& match);
+    struct TournamentRow
+    {
+        uint32_t rank = 0; // 1 = top; players with the same wins, losses, draws and kills share a rank
+        std::string userId, name;
+        bool me = false;
+        TournamentStats stats;
+    };
+    // Everyone with a tournament result (players with all five at 0, e.g. after the admin tool removed the board, are
+    // left out), by wins, then fewer losses, more draws, more kills. Waits like Ranks.
+    std::vector<TournamentRow> TournamentRows();
+    // The scoreboard page the game asked for last is the Tournament board (set by the Leaderboard stand-in, with its
+    // rows): the scoreboard's texts then show its five columns (gamepatches.cpp, TournamentBoardText).
+    void SetTournamentShown(bool shown, std::vector<TournamentRow> rows = {});
+    bool TournamentShown();
+    // That board's row with this rank and name (UTF-8, as drawn); false if none.
+    bool ShownTournamentRow(uint32_t rank, const char* name, TournamentRow& row);
+
+    // The game session this PC is in: 1 = Rated, 0 = Unrated, 2 = Tournament (its Rating option: search handle
+    // ratinglimit), -1 = no session with that setting found. Implemented in xsapi/mpsd.cpp.
     int RatedMatch();
 
     // The Rated setting of the sessions the last search returned, in the order the game lists them (1 / 0 / -1).

@@ -4,6 +4,7 @@
 #include "Leaderboard.LeaderboardRow.h"
 #include "Leaderboard.LeaderboardColumn.h"
 #include "Leaderboard.LeaderboardQuery.h"
+#include "../../src/tournament.h"
 
 namespace winrt::Microsoft::Xbox::Services::Leaderboard::implementation
 {
@@ -26,7 +27,7 @@ namespace winrt::Microsoft::Xbox::Services::Leaderboard::implementation
     }
 
     Microsoft::Xbox::Services::Leaderboard::LeaderboardResult LeaderboardResult::Page(const wchar_t* why, hstring const& board, hstring const& skipToXuid, uint32_t skipToRank, uint32_t maxItems,
-                                                                                     Windows::Foundation::Collections::IVectorView<hstring> const& columns)
+                                                                                     Windows::Foundation::Collections::IVectorView<hstring> const& columns, bool social)
     {
         // The scoreboard asks for its boards by short names (table at 0x1403fb910); the EOS leaderboard ids are the
         // names of the stats they rank.
@@ -42,6 +43,38 @@ namespace winrt::Microsoft::Xbox::Services::Leaderboard::implementation
         if (id == L"CurrentMPRanking" && extra.empty()) extra.emplace_back(L"TotalWin");
 
         std::vector<Row> all;
+        // The scoreboard's Tournament item stores board 1 (Ratings - Friends, a social group; gamepatches.cpp,
+        // PatchScoreboardMenu): its rows are the Tournament board's, answered as the Ratings board the game asked for
+        // (the score is the wins, each extra column the losses); the five columns are drawn by TournamentBoardText.
+        if (social && id == L"CurrentMPRanking" && ::pdnet::tournament::Active())
+        {
+            auto rows = ::pdnet::scores::TournamentRows();
+            for (auto& t : rows)
+            {
+                if (t.me) t.name = winrt::to_string(::pdnet::xsapi::NameOf(::pdnet::xsapi::LocalXuid()));
+                ::pdnet::scores::Record r;
+                r.rank = t.rank;
+                r.score = t.stats.wins;
+                r.userId = t.userId;
+                r.name = t.name;
+                r.me = t.me;
+                ::pdnet::xsapi::RememberName(XuidOf(r), winrt::to_hstring(r.name).c_str());
+                ::pdnet::xsapi::RememberUser(XuidOf(r), r.userId);
+                all.push_back({ r, std::vector<int32_t>(extra.size(), t.stats.losses) });
+            }
+            ::pdnet::scores::SetTournamentShown(true, std::move(rows));
+            uint32_t max = maxItems ? maxItems : 10;
+            size_t start = skipToRank > 1 ? skipToRank - 1 : 0;
+            if (!skipToXuid.empty())
+            {
+                start = 0;
+                for (size_t i = 0; i < all.size(); ++i)
+                    if (XuidOf(all[i].record) == std::wstring_view(skipToXuid)) { start = i - i % max; break; }
+            }
+            ::pdnet::Log(L"xsapi-pdnet: scoreboard %s: the Tournament board (%zu players), rows from rank %zu", why, all.size(), start + 1);
+            return winrt::make<LeaderboardResult>(std::wstring(id), std::move(all), std::move(extra), start, max);
+        }
+        ::pdnet::scores::SetTournamentShown(false);
         for (auto& r : ::pdnet::scores::Ranks(winrt::to_string(id)))
         {
             if (r.me) r.name = winrt::to_string(::pdnet::xsapi::NameOf(::pdnet::xsapi::LocalXuid())); // the current display_name
