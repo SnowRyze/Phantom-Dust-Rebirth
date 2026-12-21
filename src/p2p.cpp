@@ -387,6 +387,14 @@ namespace pdnet::p2p
         // may run an older pdnet), it remakes the connection itself.
         // `deadRelay`: the connection is already relayed but answers nothing (Monitor): it is remade the same way. Before,
         // a relayed connection was never remade, so a dead one stayed dead.
+        // A new player's first connection counts too (Expect's ping, a join request): when both PCs open it at once,
+        // EOS can end up with a relayed connection that carries nothing ("Ignoring IncomingAnswer due to being in the
+        // incorrect local state"). It used to stay that way until the other PC's 20 s ping check remade it, and the
+        // joiner had given up by then (2026-12-20, Stable 17.0.17: 3 players answered a join after 5, 21 and 35 s).
+        //
+        // The other PC is left to remake it once per incident: a later call (the rate limit lets one through a minute
+        // on) remakes it from this side. Before, this PC deferred only the first time in the whole game run, so later
+        // lobbies had both PCs remaking at once again.
         void NoAnswer(const std::string& peer, const wchar_t* what, bool deadRelay = false)
         {
             if (_wcsicmp(GetConfig().p2pRelay.c_str(), L"allow") != 0) return;
@@ -397,7 +405,7 @@ namespace pdnet::p2p
             }
             static std::mutex lock;
             static std::map<std::string, ULONGLONG> last;
-            static std::map<std::string, int> deferred; // times this PC left the remake to the other one
+            static std::map<std::string, ULONGLONG> deferred; // when this PC last left the remake to the other one
             bool remake = true;
             {
                 std::lock_guard guard(lock);
@@ -405,7 +413,12 @@ namespace pdnet::p2p
                 if (at && GetTickCount64() - at < 60000) return;
                 at = GetTickCount64();
                 std::string me = winrt::to_string(eos::LocalUserId());
-                if (!me.empty() && _stricmp(me.c_str(), peer.c_str()) > 0 && deferred[peer]++ == 0) remake = false;
+                ULONGLONG& left = deferred[peer];
+                if (!me.empty() && _stricmp(me.c_str(), peer.c_str()) > 0 && (!left || at - left > 120000))
+                {
+                    left = at;
+                    remake = false;
+                }
             }
             if (!remake)
             {
@@ -1050,7 +1063,7 @@ namespace pdnet::p2p
             ok = WaitForSingleObject(pending->event.get(), slice) == WAIT_OBJECT_0;
             waited += slice;
             if (!ok && waited < timeoutMs && sends == 1) Log(L"p2p: no answer from %S yet - sending the request again every %lu s", peer.substr(0, 8).c_str(), kResendMs / 1000);
-            if (!ok && waited < timeoutMs && sends == 3) NoAnswer(peer, L"didn't answer a request in 6 s");
+            if (!ok && waited < timeoutMs && sends == 3) NoAnswer(peer, L"didn't answer a request in 6 s", type == net::MsgType::Connect);
         }
         RemovePending(nonce);
         if (ok)
@@ -1085,7 +1098,7 @@ namespace pdnet::p2p
             int ms = Ping(peer, 8000);
             if (ms < 0)
             {
-                NoAnswer(peer, L"gave no answer in 8 s");
+                NoAnswer(peer, L"gave no answer in 8 s", true); // a new connection, relayed or not (see NoAnswer)
                 ms = Ping(peer, 20000);
             }
             Log(L"p2p: %S reached from this side %s", peer.substr(0, 8).c_str(), ms >= 0 ? (L"(ping " + std::to_wstring(ms) + L" ms)").c_str() : L"- no answer");

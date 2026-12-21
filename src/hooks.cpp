@@ -5,6 +5,7 @@
 #include "log.h"
 #include "config.h"
 #include "gamepads.h"
+#include "signinblock.h"
 #include "../xsapi/xsapi.h"
 #include <set>
 
@@ -39,6 +40,11 @@ namespace pdnet
                 winrt::com_ptr<IActivationFactory> xsapi;
                 HRESULT hr = xsapi::GetActivationFactory(classId, xsapi.put());
                 return SUCCEEDED(hr) ? xsapi->QueryInterface(iid, factory) : hr;
+            }
+            if (g_injected && GetConfig().xboxOff && IsSignInManager(cls, iid))
+            {
+                handled = true; // the Xbox voice chat's token requests: no Windows sign-in window (signinblock.cpp)
+                return SignInManagerFactory(RealRoGetActivationFactory(), classId, iid, factory);
             }
             if (cls == L"Windows.System.Launcher")
             {
