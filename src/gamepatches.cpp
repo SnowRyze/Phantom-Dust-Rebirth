@@ -6082,6 +6082,55 @@ namespace pdnet::gamepatches
         // from 30 skill ids; the battle loads its skills from those. For a film, both decks are the film players' own, so
         // every skill the film uses is loaded (Conceptual 29 crashed on an effect from a skill this battle hadn't loaded).
         using DeckFn = void (*)(uint64_t, int, const int16_t*);
+
+        // A battle's deck (FUN_14014f830) leaves out every skill whose id is past the usable skills (skill data +0x14, 374
+        // in the game's own) and deals Aura Particles in its place, while the menus go by the skill's record and still show
+        // it. SkillPackLoader raises the limit after its own packs, but a modpack written into the game any other way (PD
+        // Helper's ModLoader, SkillEditor) leaves it. So: raised to 500 whenever a skill is there past it (record +2, 0 in
+        // every one of the game's own past 374).
+        constexpr int kOwnSkills = 374, kUsableSkills = 500;
+        void RaiseSkillLimit(const wchar_t* when)
+        {
+            __try
+            {
+                uint8_t* data = *reinterpret_cast<uint8_t**>(At(0x1404c5228));
+                if (!data || *reinterpret_cast<volatile int32_t*>(At(0x140509b90)) == 0) return; // not loaded yet
+                auto* limit = reinterpret_cast<volatile int32_t*>(data + 0x14);
+                int was = *limit;
+                if (was <= 0 || was >= kUsableSkills) return;
+                int added = 0;
+                for (int id = kOwnSkills + 1; id <= kUsableSkills; ++id)
+                    if (*reinterpret_cast<const int16_t*>(data + 0x18 + id * 0x90 + 2) != 0) ++added;
+                if (added == 0) return;
+                *limit = kUsableSkills;
+                Log(L"gamepatch: skill packs: %d skill(s) past the usable %d (%s) - usable skills now %d", added, was, when, kUsableSkills);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
+
+        // For the log: what this deck will be in the battle.
+        void LogTestDeck(int slot, const int16_t* skills)
+        {
+            __try
+            {
+                const uint8_t* data = *reinterpret_cast<uint8_t**>(At(0x1404c5228));
+                if (!data || !skills) return;
+                int limit = *reinterpret_cast<const int32_t*>(data + 0x14), dealt = 0, added = 0, past = 0, empty = 0;
+                for (int i = 0; i < 30; ++i)
+                {
+                    int id = skills[i];
+                    if (id <= 0) continue;
+                    if (id > limit) { ++past; continue; }
+                    ++dealt;
+                    if (id > kOwnSkills) ++added;
+                    if (id < 753 && *reinterpret_cast<const int16_t*>(data + 0x18 + id * 0x90 + 2) == 0) ++empty;
+                }
+                Log(L"gamepatch: Test Arsenal: slot %d's deck: %d skills (%d from skill mods, %d without data), %d past the usable %d (dealt as Aura)",
+                    slot, dealt, added, empty, past, limit);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
+
         void HookedDeck(uint64_t a, int slot, const int16_t* skills)
         {
             int16_t film[30];
@@ -6090,6 +6139,8 @@ namespace pdnet::gamepatches
                 Log(L"theatre: slot %d plays with the film's deck (%d %d %d %d ...)", slot, film[0], film[1], film[2], film[3]);
                 skills = film;
             }
+            RaiseSkillLimit(L"battle deck");
+            if (g_testBattle) LogTestDeck(slot, skills);
             reinterpret_cast<DeckFn>(At(0x14014f830))(a, slot, skills);
         }
 
@@ -9907,6 +9958,7 @@ namespace pdnet::gamepatches
                     }
                     wasLoaded = loaded;
                     wasApplied = applied;
+                    if (loaded && !due) RaiseSkillLimit(L"no pack of ours going in"); // a modpack from another program
                     // Not before the title screen has been passed: loading them while the game was still starting up
                     // (0.8 s after its skill data) crashed it (2026-11-28); SkillEditor's own install, done from the
                     // menus, never did. Then 1 s later, the game settled.
