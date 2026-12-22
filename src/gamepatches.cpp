@@ -6534,6 +6534,12 @@ namespace pdnet::gamepatches
         // its rows come as the Ratings board's ("\a64c%d\f\a164w%s\f\a432r%6d\f" rank, name, wins, then
         // "\a500r%6d\f" Total Wins), drawn here as Rank, Player, W, L, D, Kills, Revives; the header and title to match.
         // 0: not one of them; 1: draw `out`; 2: draw nothing.
+        // Each number column is a text of its own: for a right-aligned column (\a<x>r) the game measures all the rest of the
+        // text, not just up to its \f (FUN_140247550), so only a text's last column ends at its x.
+        constexpr struct { int x; const char* title; int32_t scores::TournamentStats::*stat; } kTournamentColumns[] = {
+            { 295, "W", &scores::TournamentStats::wins }, { 338, "L", &scores::TournamentStats::losses }, { 381, "D", &scores::TournamentStats::draws },
+            { 438, "Kills", &scores::TournamentStats::kills }, { 512, "Revives", &scores::TournamentStats::revives },
+        };
         bool Starts(const char* text, const char* start) { return strncmp(text, start, strlen(start)) == 0; }
         int TournamentText(int64_t* args, int64_t* out)
         {
@@ -6564,8 +6570,16 @@ namespace pdnet::gamepatches
                 std::string escaped; // the text is the game's format: a % in a name is doubled
                 for (const char* c = name; *c; ++c) escaped += *c == '%' ? std::string("%%") : std::string(1, *c);
                 char* text = texts[next++ % 16];
-                sprintf_s(text, 192, "\a40c%u\f\a68w%s\f\a295r%d\f\a338r%d\f\a381r%d\f\a438r%d\f\a512r%d\f", row.rank, escaped.c_str(),
-                    row.stats.wins, row.stats.losses, row.stats.draws, row.stats.kills, row.stats.revives);
+                sprintf_s(text, 192, "\a40c%u\f\a68w%s\f", row.rank, escaped.c_str());
+                for (auto& column : kTournamentColumns)
+                {
+                    char number[32];
+                    sprintf_s(number, "\a%dr%d\f", column.x, row.stats.*column.stat);
+                    int64_t cell[8];
+                    memcpy(cell, args, sizeof(cell));
+                    cell[2] = reinterpret_cast<int64_t>(number);
+                    g_drawText(cell);
+                }
                 out[2] = reinterpret_cast<int64_t>(text);
                 return 1;
             }
@@ -6590,7 +6604,14 @@ namespace pdnet::gamepatches
             if (args && CurrentMenu(MenuManager()) == kRankingMenu && scores::TournamentShown() && CopyString(reinterpret_cast<const char*>(args[2]), text, sizeof(text))
                 && (strcmp(text, "$MSG_LIVE_RANK_LIST0_TAG") == 0 || (strstr(text, "Rank") && strstr(text, "Player"))))
             {
-                int64_t header[8] = { args[0], args[1], reinterpret_cast<int64_t>("\a20s\a40cRank\f\a68wPlayer\f\a295rW\f\a338rL\f\a381rD\f\a438rKills\f\a512rRevives\f") };
+                for (auto& column : kTournamentColumns)
+                {
+                    char title[32];
+                    sprintf_s(title, "\a20s\a%dr%s\f", column.x, column.title);
+                    int64_t cell[8] = { args[0], args[1], reinterpret_cast<int64_t>(title) };
+                    g_drawPlainText(cell);
+                }
+                int64_t header[8] = { args[0], args[1], reinterpret_cast<int64_t>("\a20s\a40cRank\f\a68wPlayer\f") };
                 return g_drawPlainText(header);
             }
             return g_drawPlainText(args);
