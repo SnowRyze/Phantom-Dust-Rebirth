@@ -4668,17 +4668,12 @@ namespace pdnet::gamepatches
                 std::string escaped; // the text is the game's format: a % in a name is doubled
                 for (const char* c = name; *c; ++c) escaped += *c == '%' ? std::string("%%") : std::string(1, *c);
                 char* text = texts[next++ % 16];
-                sprintf_s(text, 192, "\a40c%u\f\a76w%s\f\a330r%d\f\a385r%d\f\a440r%d\f\a500r%d\f\a560r%d\f", row.rank, escaped.c_str(),
+                sprintf_s(text, 192, "\a40c%u\f\a68w%s\f\a295r%d\f\a338r%d\f\a381r%d\f\a438r%d\f\a512r%d\f", row.rank, escaped.c_str(),
                     row.stats.wins, row.stats.losses, row.stats.draws, row.stats.kills, row.stats.revives);
                 out[2] = reinterpret_cast<int64_t>(text);
                 return 1;
             }
             if (Starts(format, "\a500r%")) return 2; // Total Wins: in the row's own text now
-            if (strcmp(format, "$MSG_LIVE_RANK_LIST0_TAG") == 0 || (strstr(format, "Rank") && strstr(format, "Player")))
-            {
-                out[2] = reinterpret_cast<int64_t>("\a20s\a40cRank\f\a76wPlayer\f\a330rW\f\a385rL\f\a440rD\f\a500rKills\f\a560rRevives\f");
-                return 1;
-            }
             if (Starts(format, "\a500c%s")) // the board's title (DRAW_BTITLE)
             {
                 static char title[80];
@@ -4690,14 +4685,30 @@ namespace pdnet::gamepatches
             return 0;
         }
 
+        // The board's column header is drawn as it is, with menu command 24 (0x140207870; args x, y, text), not 23. The
+        // columns stay within the Ratings board's (its last one ends at 500).
+        MenuCommandFn g_drawPlainText = nullptr;
+        int64_t HookedDrawPlainText(int64_t* args)
+        {
+            char text[96];
+            if (args && CurrentMenu(MenuManager()) == kRankingMenu && scores::TournamentShown() && CopyString(reinterpret_cast<const char*>(args[2]), text, sizeof(text))
+                && (strcmp(text, "$MSG_LIVE_RANK_LIST0_TAG") == 0 || (strstr(text, "Rank") && strstr(text, "Player"))))
+            {
+                int64_t header[8] = { args[0], args[1], reinterpret_cast<int64_t>("\a20s\a40cRank\f\a68wPlayer\f\a295rW\f\a338rL\f\a381rD\f\a438rKills\f\a512rRevives\f") };
+                return g_drawPlainText(header);
+            }
+            return g_drawPlainText(args);
+        }
+
         // Installed with the Rated lobbies (rated_lobbies=on) and the scoreboard (scoreboard=on).
         void TournamentHooks()
         {
             bool revives = HookCall(0x1402519b9, 0x140261de0, reinterpret_cast<void*>(&HookedUseBody));
             bool option = WrapCommand<SessionCommandFn>(0x1403f1150 + 45 * 8, 0x140213cb0, &HookedRatingGet, g_ratingGet, L"Rating option (Tournament)");
             option = HookCall(0x140213c75, 0x140183010, reinterpret_cast<void*>(&HookedTypePicker)) && option;
+            bool header = WrapCommand<MenuCommandFn>(0x1403eefe0 + 24 * 8, 0x140207870, &HookedDrawPlainText, g_drawPlainText, L"Tournament board header");
             tournament::Start();
-            Log(L"gamepatch: Tournament: Rating option %s, revive count %s", option ? L"ready" : L"NOT hooked", revives ? L"hooked" : L"NOT hooked");
+            Log(L"gamepatch: Tournament: Rating option %s, revive count %s, board header %s", option ? L"ready" : L"NOT hooked", revives ? L"hooked" : L"NOT hooked", header ? L"hooked" : L"NOT hooked");
         }
 
         // Character select (livecharasel, menu 46): "COLOR \a1f%d" shows a number for each of a character's 4 colours.
