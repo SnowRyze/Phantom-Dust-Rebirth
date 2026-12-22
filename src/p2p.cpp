@@ -15,7 +15,7 @@ namespace pdnet::p2p
     void SendControl(const std::string&, net::MsgType, uint32_t, const std::vector<uint8_t>&) {}
     bool Request(const std::string&, net::MsgType, const std::vector<uint8_t>&, uint32_t, net::Message&) { return false; }
     int Ping(const std::string&, uint32_t, std::vector<uint8_t>*) { return -1; }
-    void Expect(const std::string&) {}
+    void ExpectMembers(const std::vector<std::string>&) {}
     uint16_t OpenLink(const std::string&, bool) { return 0; }
     void CloseLink(const std::string&) {}
     void SendLook(int, float) {}
@@ -105,6 +105,13 @@ namespace pdnet::p2p
         std::map<std::string, std::shared_ptr<Link>> g_links;
         std::map<uint32_t, std::shared_ptr<Pending>> g_pending;
         std::map<std::string, std::wstring> g_paths; // peer -> "direct" / "relayed"
+        // Connections the other side closed or lost, for AwaitPlayer. `renewed`: a new one has been asked for or made since.
+        struct Closed
+        {
+            ULONGLONG at;
+            bool renewed;
+        };
+        std::map<std::string, Closed> g_closed;
         // Game packets from a peer whose link isn't open yet: the other side's game can start sending as soon as it
         // accepts the connection, before our CONNECT answer arrives (over a relay, unreliable packets can overtake it).
         // Kept a few seconds and handed to the game when the link opens.
@@ -492,6 +499,8 @@ namespace pdnet::p2p
             EOS_P2P_AcceptConnectionOptions o{ EOS_P2P_ACCEPTCONNECTION_API_LATEST, info->LocalUserId, info->RemoteUserId, Socket() };
             EOS_EResult r = api.EOS_P2P_AcceptConnection(api.EOS_Platform_GetP2PInterface(static_cast<EOS_HPlatform>(info->ClientData)), &o);
             Log(L"p2p: connection request from %S -> %s", Narrow(api, info->RemoteUserId).substr(0, 8).c_str(), r == EOS_EResult::EOS_Success ? L"accepted" : Result(api, r).c_str());
+            std::lock_guard guard(g_lock);
+            if (auto it = g_closed.find(Narrow(api, info->RemoteUserId)); it != g_closed.end()) it->second.renewed = true;
         }
 
         void EOS_CALL OnEstablished(const EOS_P2P_OnPeerConnectionEstablishedInfo* info)
@@ -503,6 +512,7 @@ namespace pdnet::p2p
             {
                 std::lock_guard guard(g_lock);
                 g_paths[peer] = path;
+                if (auto it = g_closed.find(peer); it != g_closed.end()) it->second.renewed = true;
             }
             Log(L"p2p: %s to %S: %s", info->ConnectionType == EOS_EConnectionEstablishedType::EOS_CET_Reconnection ? L"reconnected" : L"connected", peer.substr(0, 8).c_str(), path);
         }
@@ -519,6 +529,7 @@ namespace pdnet::p2p
             {
                 std::lock_guard guard(g_lock);
                 g_paths.erase(peer);
+                if (info->Reason != EOS_EConnectionClosedReason::EOS_CCR_ClosedByLocalUser) g_closed[peer] = { GetTickCount64(), false };
             }
             Log(L"p2p: connection to %S closed (reason %d)", peer.substr(0, 8).c_str(), static_cast<int>(info->Reason));
         }
@@ -1005,6 +1016,7 @@ namespace pdnet::p2p
 
     void DropAll(const char* why)
     {
+        ExpectMembers({});
         std::vector<std::string> links, peers;
         {
             std::lock_guard guard(g_lock);
@@ -1074,57 +1086,144 @@ namespace pdnet::p2p
         return ok;
     }
 
-    // A player now in this PC's lobby: EOS only connects once the other side's "wants to connect" notice arrives
-    // through Epic, and when that is late or lost a join hangs (2026-10-28, joins between some PCs took 50 s or never
-    // came). So the connection is accepted ahead of the notice, and opened from this side too (a ping): either side's
-    // notice is then enough. Once per player per minute.
-    void Expect(const std::string& peer)
+    namespace
     {
-        if (!Enabled() || peer.empty() || peer == winrt::to_string(eos::LocalUserId())) return;
-        static std::mutex lock;
-        static std::map<std::string, ULONGLONG> last;
+        // The players in this PC's lobby (ExpectMembers), each with when it was last waited for and a number that is new
+        // every time the player comes in, so a wait ends when they leave.
+        struct Expected
         {
-            std::lock_guard guard(lock);
-            ULONGLONG& at = last[peer];
-            if (at && GetTickCount64() - at < 60000) return;
-            at = GetTickCount64();
+            ULONGLONG at = 0;
+            uint64_t visit = 0;
+        };
+        std::mutex g_expectLock;
+        std::map<std::string, Expected> g_expected;
+
+        bool StillExpected(const std::string& peer, uint64_t visit)
+        {
+            std::lock_guard guard(g_expectLock);
+            auto it = g_expected.find(peer);
+            return it != g_expected.end() && it->second.visit == visit;
         }
+
+        // Ping, given up early once `stop` says so (asked every 100 ms).
+        int PingUntil(const std::string& peer, uint32_t timeoutMs, std::vector<uint8_t>* payload, const std::function<bool()>& stop)
         {
-            std::lock_guard guard(g_outLock);
-            g_accept.push_back(peer);
-        }
-        std::thread([peer]
-        {
-            int ms = Ping(peer, 8000);
-            if (ms < 0)
+            uint32_t nonce = net::NewNonce();
+            auto pending = AddPending(nonce);
+            auto start = std::chrono::steady_clock::now();
+            Queue({ peer, kPing, net::Encode(net::MsgType::Ping, nonce, {}) });
+            bool ok = false;
+            if (!stop) ok = WaitForSingleObject(pending->event.get(), timeoutMs) == WAIT_OBJECT_0;
+            else
+                for (ULONGLONG until = GetTickCount64() + timeoutMs; !ok && GetTickCount64() < until && !stop();)
+                    ok = WaitForSingleObject(pending->event.get(), 100) == WAIT_OBJECT_0;
+            RemovePending(nonce);
+            if (!ok) return -1;
+            if (payload)
             {
-                NoAnswer(peer, L"gave no answer in 8 s", true); // a new connection, relayed or not (see NoAnswer)
-                ms = Ping(peer, 20000);
+                std::lock_guard guard(g_lock);
+                auto& body = pending->reply.body;
+                if (body.size() >= 2)
+                {
+                    size_t len = (std::min)(static_cast<size_t>(body[0] << 8 | body[1]), body.size() - 2);
+                    payload->assign(body.begin() + 2, body.begin() + 2 + len);
+                }
             }
-            Log(L"p2p: %S reached from this side %s", peer.substr(0, 8).c_str(), ms >= 0 ? (L"(ping " + std::to_wstring(ms) + L" ms)").c_str() : L"- no answer");
-        }).detach();
+            return static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
+        }
+
+        // Pings a player who came into the lobby until they answer. When the other PC remakes the connection meanwhile
+        // (NoAnswer there), EOS closes it here and drops the other side's new one ("Dropping peer session signal message
+        // from unknown peer ... accept_connection"): this PC had accepted the player only once. Nothing more came through
+        // until EOS's own timeout, 22 to 24 s later, and the joiner's game had given up by then (2026-12-21, Stable
+        // 17.0.18: SnowRyze's lobby, Snow's first join). Logs show it connects within about a second when this PC sends
+        // something after the close, as a joiner does with its repeated request, but a host only waits. So the player is
+        // accepted and pinged again. When their own new request came first (usually within 50 ms) only the ping is
+        // repeated: the first one was lost with the old connection, and NoAnswer would remake the new one.
+        int AwaitPlayer(const std::string& peer, uint64_t visit, uint32_t timeoutMs)
+        {
+            constexpr ULONGLONG kSettleMs = 300;
+            constexpr int kReopenMax = 4; // with no network, EOS closes a connection about every 0.7 s
+            ULONGLONG until = GetTickCount64() + timeoutMs;
+            for (int reopened = 0;;)
+            {
+                bool closed = false, renewed = false;
+                auto stop = [&]
+                {
+                    if (!StillExpected(peer, visit)) return true;
+                    if (reopened >= kReopenMax) return false;
+                    std::lock_guard guard(g_lock);
+                    auto it = g_closed.find(peer);
+                    if (it == g_closed.end() || GetTickCount64() - it->second.at < kSettleMs) return false;
+                    renewed = it->second.renewed;
+                    g_closed.erase(it);
+                    return closed = true;
+                };
+                ULONGLONG now = GetTickCount64();
+                if (now >= until) return -1;
+                int ms = PingUntil(peer, static_cast<uint32_t>(until - now), nullptr, stop);
+                if (ms >= 0 || !closed) return ms;
+                ++reopened;
+                if (renewed) continue;
+                Log(L"p2p: %S closed the connection before answering - opening it again from this side", peer.substr(0, 8).c_str());
+                std::lock_guard guard(g_outLock);
+                g_accept.push_back(peer); // the ping of the next round goes out after it
+            }
+        }
+
+        // A player now in this PC's lobby: EOS only connects once the other side's "wants to connect" notice arrives
+        // through Epic, and when that is late or lost a join hangs (2026-10-28, joins between some PCs took 50 s or never
+        // came). So the connection is accepted ahead of the notice, and opened from this side too (a ping): either side's
+        // notice is then enough. Once per player per minute, and again when they left the lobby and came back.
+        void Expect(const std::string& peer)
+        {
+            uint64_t visit;
+            {
+                std::lock_guard guard(g_expectLock);
+                static uint64_t visits = 0;
+                Expected& e = g_expected[peer];
+                if (e.at && GetTickCount64() - e.at < 60000) return;
+                e.at = GetTickCount64();
+                e.visit = visit = ++visits;
+            }
+            {
+                std::lock_guard guard(g_lock);
+                g_closed.erase(peer); // an earlier connection's
+            }
+            {
+                std::lock_guard guard(g_outLock);
+                g_accept.push_back(peer);
+            }
+            std::thread([peer, visit]
+            {
+                int ms = AwaitPlayer(peer, visit, 8000);
+                if (ms < 0 && StillExpected(peer, visit))
+                {
+                    NoAnswer(peer, L"gave no answer in 8 s", true); // a new connection, relayed or not (see NoAnswer)
+                    ms = AwaitPlayer(peer, visit, 20000);
+                }
+                bool left = ms < 0 && !StillExpected(peer, visit);
+                Log(L"p2p: %S reached from this side %s", peer.substr(0, 8).c_str(),
+                    ms >= 0 ? (L"(ping " + std::to_wstring(ms) + L" ms)").c_str() : left ? L"- not waited for any more" : L"- no answer");
+            }).detach();
+        }
+    }
+
+    void ExpectMembers(const std::vector<std::string>& members)
+    {
+        if (!Enabled()) return;
+        std::string me = winrt::to_string(eos::LocalUserId());
+        {
+            std::lock_guard guard(g_expectLock);
+            std::erase_if(g_expected, [&](const auto& e) { return std::find(members.begin(), members.end(), e.first) == members.end(); });
+        }
+        for (auto& peer : members)
+            if (!peer.empty() && peer != me) Expect(peer);
     }
 
     int Ping(const std::string& peer, uint32_t timeoutMs, std::vector<uint8_t>* payload)
     {
-        uint32_t nonce = net::NewNonce();
-        auto pending = AddPending(nonce);
-        auto start = std::chrono::steady_clock::now();
-        Queue({ peer, kPing, net::Encode(net::MsgType::Ping, nonce, {}) });
-        bool ok = WaitForSingleObject(pending->event.get(), timeoutMs) == WAIT_OBJECT_0;
-        RemovePending(nonce);
-        if (!ok) return -1;
-        if (payload)
-        {
-            std::lock_guard guard(g_lock);
-            auto& body = pending->reply.body;
-            if (body.size() >= 2)
-            {
-                size_t len = (std::min)(static_cast<size_t>(body[0] << 8 | body[1]), body.size() - 2);
-                payload->assign(body.begin() + 2, body.begin() + 2 + len);
-            }
-        }
-        return static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
+        return PingUntil(peer, timeoutMs, payload, nullptr);
     }
 
     uint16_t OpenLink(const std::string& peer, bool holdForGame)
