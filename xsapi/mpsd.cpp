@@ -877,6 +877,7 @@ namespace pdnet::mpsd
                 bool alone = live && live->members.size() <= 1;
                 if (live && live->joined && live->ownerId == lobbies::LocalUserId() && alone) lobbies::Destroy(lobbyId);
                 else lobbies::Leave(lobbyId);
+                p2p::ExpectMembers({});
                 discord::LobbyLeft(lobbyId, alone);
                 gamepatches::UseOwnSettings();
                 gamepatches::LobbyVariantsLeft(lobbyId);
@@ -1022,6 +1023,7 @@ namespace pdnet::mpsd
             SessionDoc doc;
             if (lost)
             {
+                p2p::ExpectMembers({});
                 doc = *old;
                 std::erase_if(doc.members, [&](const MemberDoc& m) { return m.xuid == xsapi::LocalXuid(); });
                 doc.shared = false;
@@ -1034,7 +1036,9 @@ namespace pdnet::mpsd
             {
                 discord::LobbyChanged(*lobby);
                 ApplyHostRules(*lobby);
-                for (auto& m : lobby->members) p2p::Expect(m.userId); // their connection is accepted before they ask
+                std::vector<std::string> members;
+                for (auto& m : lobby->members) members.push_back(m.userId);
+                p2p::ExpectMembers(members); // their connection is accepted before they ask
 
                 doc = FromLobby(*lobby, &*old);
             }

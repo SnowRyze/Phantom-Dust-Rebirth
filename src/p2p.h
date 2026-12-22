@@ -34,8 +34,9 @@ namespace pdnet::p2p
     bool Request(const std::string& peer, net::MsgType type, const std::vector<uint8_t>& body, uint32_t timeoutMs, net::Message& reply);
     // Round trip in ms over the ping channel, or -1 on timeout. `payload` receives the peer's published QoS payload.
     int Ping(const std::string& peer, uint32_t timeoutMs, std::vector<uint8_t>* payload = nullptr);
-    // A player now in this PC's lobby: accept their connection ahead of Epic's notice and open it from this side too.
-    void Expect(const std::string& peer);
+    // The players now in this PC's lobby (none: it left): accept the connection of new ones ahead of Epic's notice, and
+    // open it from this side too until they answer or leave.
+    void ExpectMembers(const std::vector<std::string>& members);
 
     // The local UDP port the game sends to for `peer` (opens the link if needed); 0 on failure. `holdForGame` (this PC
     // joins): the peer's game packets wait until this PC's game has sent its first one on the link (at most 1.5 s).
