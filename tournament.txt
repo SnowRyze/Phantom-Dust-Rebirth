@@ -1,0 +1,2 @@
+; Tournament board on (pdnet src/tournament.h). Written by the leaderboard admin tool: delete it with Remove.
+name=Test
