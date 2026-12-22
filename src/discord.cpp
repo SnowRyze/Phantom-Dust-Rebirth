@@ -447,6 +447,47 @@ namespace pdnet::discord
         return "";
     }
 
+    DWORD PutFile(const std::wstring& url, const std::string& message, const std::string& text, const std::string& fileName, const std::string& data, std::string* response)
+    {
+        const std::string boundary = "pdnet-file-boundary-5c1e08";
+        // The attachments list names what the message has afterwards: the new file only (API v10).
+        std::string body = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n"
+                           "{\"content\":\"" + JsonEscape(text) + "\",\"allowed_mentions\":{\"parse\":[]},\"attachments\":[{\"id\":0,\"filename\":\"" + fileName + "\"}]}\r\n"
+                           "--" + boundary + "\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=\"" + fileName + "\"\r\nContent-Type: text/csv\r\n\r\n" +
+                           data + "\r\n--" + boundary + "--\r\n";
+        URL_COMPONENTS parts{ sizeof(parts) };
+        wchar_t host[256], path[2048], extra[1024];
+        parts.lpszHostName = host;
+        parts.dwHostNameLength = _countof(host);
+        parts.lpszUrlPath = path;
+        parts.dwUrlPathLength = _countof(path);
+        parts.lpszExtraInfo = extra;
+        parts.dwExtraInfoLength = _countof(extra);
+        if (!WinHttpCrackUrl(url.c_str(), 0, 0, &parts)) return 0;
+        std::wstring target = path;
+        if (target.rfind(L"/api/webhooks/", 0) == 0) target.insert(4, L"/v10");
+        if (!message.empty()) target += L"/messages/" + std::wstring(message.begin(), message.end()) + extra;
+        else target += std::wstring(extra) + (extra[0] ? L"&wait=true" : L"?wait=true");
+        std::wstring header = L"Content-Type: multipart/form-data; boundary=" + std::wstring(boundary.begin(), boundary.end()) + L"\r\n";
+        DWORD status = 0;
+        HINTERNET session = WinHttpOpen(L"pdnet/1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0);
+        HINTERNET connect = session ? WinHttpConnect(session, host, parts.nPort, 0) : nullptr;
+        HINTERNET request = connect ? WinHttpOpenRequest(connect, message.empty() ? L"POST" : L"PATCH", target.c_str(), nullptr, nullptr, nullptr,
+                                                         parts.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0) : nullptr;
+        if (request && WinHttpSendRequest(request, header.c_str(), static_cast<DWORD>(-1), body.data(), static_cast<DWORD>(body.size()), static_cast<DWORD>(body.size()), 0) &&
+            WinHttpReceiveResponse(request, nullptr))
+        {
+            DWORD size = sizeof(status);
+            WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &status, &size, nullptr);
+            char buf[4096];
+            for (DWORD got = 0; response && WinHttpReadData(request, buf, sizeof(buf), &got) && got;) response->append(buf, got);
+        }
+        if (request) WinHttpCloseHandle(request);
+        if (connect) WinHttpCloseHandle(connect);
+        if (session) WinHttpCloseHandle(session);
+        return status;
+    }
+
     std::string Name(const std::string& s)
     {
         std::string out;
