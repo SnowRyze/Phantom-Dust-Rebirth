@@ -16,6 +16,10 @@ namespace pdnet::discord
     // else a short reason for the menu row.
     std::string SendLogs(const std::string& text);
 
+    // Posts a message with one attached file to `url` (blocking), or with `message` (its id) puts text and file in place of
+    // that message's. Returns the HTTP status (0: not reached); `response`: Discord's answer (the message, as JSON).
+    DWORD PutFile(const std::wstring& url, const std::string& message, const std::string& text, const std::string& fileName, const std::string& data, std::string* response);
+
     // A player name for a message: Discord markdown escaped, "Someone" if empty.
     std::string Name(const std::string& s);
 

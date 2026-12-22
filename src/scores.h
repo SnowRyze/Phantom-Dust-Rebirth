@@ -46,6 +46,10 @@ namespace pdnet::scores
     struct TournamentStats { int wins = 0, losses = 0, draws = 0, kills = 0, revives = 0; };
     // A finished Tournament match of this PC's player: adds it to their five stats (asynchronous).
     void AddTournamentResult(const TournamentStats& match);
+    // The Discord message with this player's tournament usage data (usage.h), for the admin tool: EOS stats Ghost10-12
+    // (22 bits each, low first) and Ghost13 = kUsageMark (tells it from an old ghost's data). Asynchronous.
+    constexpr int kUsageMark = 0x2d15c0d;
+    void SendUsageMessage(uint64_t message);
     struct TournamentRow
     {
         uint32_t rank = 0; // 1 = top; players with the same wins, losses, draws and kills share a rank

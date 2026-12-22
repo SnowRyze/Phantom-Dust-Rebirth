@@ -21,6 +21,7 @@ namespace pdnet::scores
     std::map<std::string, std::string> DisplayNames(const std::vector<std::string>&) { return {}; }
     std::map<std::string, int32_t> UserScores(const std::string&, const std::vector<std::string>&) { return {}; }
     void AddTournamentResult(const TournamentStats&) {}
+    void SendUsageMessage(uint64_t) {}
     std::vector<TournamentRow> TournamentRows() { return {}; }
 }
 
@@ -373,6 +374,13 @@ namespace pdnet::scores
         std::lock_guard guard(g_lock);
         g_ranks.erase(kTourneyWins);
         g_tourney = {};
+    }
+
+    void SendUsageMessage(uint64_t message)
+    {
+        if (!message || !eos::SignedIn()) return;
+        constexpr uint64_t kPart = (1u << 22) - 1;
+        Ingest({ { "Ghost10", static_cast<int>(message & kPart) }, { "Ghost11", static_cast<int>(message >> 22 & kPart) }, { "Ghost12", static_cast<int>(message >> 44) }, { "Ghost13", kUsageMark } });
     }
 
     std::vector<TournamentRow> TournamentRows()

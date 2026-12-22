@@ -15,6 +15,7 @@
 #include "p2p.h"
 #include "advshader.h"
 #include "tournament.h"
+#include "usage.h"
 #include <fstream>
 #include <winrt/Windows.ApplicationModel.Core.h>
 #include <winrt/Windows.UI.Core.h>
@@ -1769,9 +1770,14 @@ namespace pdnet::gamepatches
         // Tournament matches (the Rating option's third value, src/tournament.h): this PC's player's revives this match
         // (HookedUseBody); the match's result goes to the Tournament board at its end (RecordTournamentMatch).
         std::atomic<int> g_matchRevives{ 0 };
+        // This PC's player's skill uses this match, by skill id (HookedStartSkill), for the tournament usage data (usage.h).
+        constexpr int kMaxSkills = 1024;
+        std::atomic<int> g_matchUses[kMaxSkills]{};
         int32_t& RatingOption() { return *reinterpret_cast<int32_t*>(At(0x14051c0e0)); } // create-session Rating: 0 Unrated, 1 Rated, 2 Tournament
         int LocalSlot() { return *reinterpret_cast<int32_t*>(At(0x1404bbe00)); }
         void RecordTournamentMatch(); // (below)
+        void RecordUsage(int slot);
+        bool ParseVariant(const std::string& text, int& slot, variants::Pick& k, std::string& why);
 
         int64_t HookedApplyRating(int64_t a, int64_t change, int64_t c, int64_t d, int64_t e, int64_t f)
         {
@@ -1783,6 +1789,7 @@ namespace pdnet::gamepatches
                 g_matchStarted = true;
                 g_matchWon = false;
                 g_matchRevives = 0;
+                for (auto& n : g_matchUses) n = 0;
             }
             bool finished = false;
             if (atEnd && g_matchStarted)
@@ -1855,6 +1862,124 @@ namespace pdnet::gamepatches
             Log(L"tournament: match result %s, %d kill(s), %d revive(s) (slot %d, winner %d) - sent to the Tournament board",
                 won ? L"win" : m.draws ? L"draw" : L"loss", m.kills, m.revives, me, winner);
             scores::AddTournamentResult(m);
+            RecordUsage(me);
+        }
+
+        // ---- Tournament usage data (usage.h): the skills in this PC's player's arsenal and how often each was used, their
+        // schools, and the character's movement type. Not shown anywhere in game.
+
+        // A skill's name: the text rows (DAT_1404bdc48, 12 bytes each: text id, name and description as offsets from the
+        // row itself; how many: skill data +0x34008), by the text id in the skill's record (+0). From memory, so a skill mod's names count.
+        bool SkillText(int id, char* name, size_t size, int& school)
+        {
+            __try
+            {
+                const uint8_t* data = *reinterpret_cast<uint8_t**>(At(0x1404c5228));
+                const uint8_t* skills = *reinterpret_cast<uint8_t**>(At(0x1404bdc50));
+                const uint8_t* rows = *reinterpret_cast<uint8_t**>(At(0x1404bdc48));
+                if (!data || !skills || !rows) return false;
+                const uint8_t* skill = skills + id * 0x90;
+                school = *reinterpret_cast<const int16_t*>(skill + 0x12);
+                int text = *reinterpret_cast<const int16_t*>(skill), count = *reinterpret_cast<const int32_t*>(data + 0x34008);
+                for (int i = 0; i < count && i < 2048; ++i)
+                {
+                    const uint8_t* row = rows + i * 12;
+                    if (*reinterpret_cast<const int32_t*>(row) != text) continue;
+                    strncpy_s(name, size, reinterpret_cast<const char*>(row + *reinterpret_cast<const int32_t*>(row + 4)), _TRUNCATE);
+                    return name[0] != 0;
+                }
+                return false;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        }
+
+        struct UsageData { int16_t arsenal[30]; int skillCount, character, move; };
+        bool ReadUsage(int slot, UsageData& u)
+        {
+            __try
+            {
+                const uint8_t* save = *reinterpret_cast<uint8_t**>(At(0x1404bec10));
+                const uint8_t* list = save ? *reinterpret_cast<uint8_t* const*>(save + 0x10a * 0x38) : nullptr;
+                int index = save ? *reinterpret_cast<const int32_t*>(save + 0x3b08) : -1; // the arsenal picked for the match
+                const uint8_t* table = *reinterpret_cast<uint8_t**>(At(0x1404bdc40));
+                const uint8_t* player = *reinterpret_cast<uint8_t**>(At(0x1404bc9d8) + slot * 8);
+                if (!list || index < 0 || index >= 16 || !table) return false;
+                memcpy(u.arsenal, list + index * 100 + 0x14, sizeof(u.arsenal));
+                u.skillCount = *reinterpret_cast<const int32_t*>(table + 4) - 1; // the last record is a body
+                u.character = player ? *reinterpret_cast<const uint16_t*>(player + 0x12c70) : -1;
+                u.move = u.character >= 0 && u.character < 100 ? *reinterpret_cast<const int32_t*>(At(0x1404c01e0) + u.character * 0xa0 + 0x6c) : 0;
+                return true;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        }
+
+        void RecordUsage(int slot)
+        {
+            UsageData u{};
+            if (!ReadUsage(slot, u))
+            {
+                Log(L"usage: this match's arsenal couldn't be read - not recorded");
+                return;
+            }
+            static const char* kModes[] = { "Battle Royale", "Tag Team", "One-on-One" };
+            static const char* kSchools[] = { "", "Psycho", "Optical", "Nature", "Ki", "Faith" };
+            usage::Match match;
+            int type = *reinterpret_cast<int32_t*>(At(0x1405277b4));
+            match.mode = type >= 0 && type < 3 ? kModes[type] : "";
+
+            // The Advanced list's pick has its movement type by name; a normal character jumps (movement skill 750) or not
+            // (751: a cartwheel or a roll, by its own motions).
+            int variantSlot = -1;
+            variants::Pick pick;
+            std::string why, variant = gamepatches::VariantAttribute();
+            if (!variant.empty() && ParseVariant(variant, variantSlot, pick, why) && variantSlot == slot)
+            {
+                match.character = variants::Characters()[pick.character].name;
+                match.movement = variants::Dodges()[pick.dodge].name;
+            }
+            else
+            {
+                for (auto& c : variants::Characters())
+                    if (match.character.empty() && c.record == u.character) match.character = c.name;
+                match.movement = u.move == 750 ? "Jumper" : u.move != 751 ? "" : match.character == "Edgar" ? "Cartwheeler" : match.character == "JD" ? "Roller" : "Cartwheeler / Roller";
+            }
+
+            std::map<int, usage::Skill> skills;
+            int limit = (std::min)(u.skillCount, kMaxSkills);
+            for (int16_t id : u.arsenal) if (id >= 0 && id < limit) ++skills[id].inArsenal; // 0: Aura Particle, -1: empty
+            for (int id = 0; id < limit; ++id) if (int n = g_matchUses[id]) skills[id].used = n;
+            for (auto& [id, s] : skills)
+            {
+                char name[128] = {};
+                int school = 0;
+                s.id = id;
+                s.name = SkillText(id, name, sizeof(name), school) ? name : "Skill " + std::to_string(id);
+                while (!s.name.empty() && s.name.back() == ' ') s.name.pop_back();
+                s.school = school > 0 && school < 6 ? kSchools[school] : "";
+                match.skills.push_back(s);
+            }
+            usage::Record(std::move(match));
+        }
+
+        // A skill starting from the hand: FUN_140258180(player + 0x12f00, hand entry, -1, 0), called at 0x140251a0d once
+        // the use check (FUN_140261e90) let it through. Letting go of a skill already up doesn't get here. Hand entry
+        // +0x30: the skill's id. Counted for this PC's player only.
+        using StartSkillFn = int64_t (*)(uint8_t* action, uint8_t* entry, int skill, int flag);
+        int OwnSkill(uint8_t* entry)
+        {
+            __try
+            {
+                int slot = LocalSlot();
+                uint8_t* me = slot >= 0 && slot < 4 ? *reinterpret_cast<uint8_t**>(At(0x1404bc9d8) + slot * 8) : nullptr;
+                if (!me || entry < me + 0x388 || entry >= me + 0x388 + 4 * 0x50) return -1;
+                return *reinterpret_cast<int32_t*>(entry + 0x30);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+        }
+        int64_t HookedStartSkill(uint8_t* action, uint8_t* entry, int skill, int flag)
+        {
+            if (int id = g_matchStarted ? OwnSkill(entry) : -1; id >= 0 && id < kMaxSkills) ++g_matchUses[id];
+            return reinterpret_cast<StartSkillFn>(At(0x140258180))(action, entry, skill, flag);
         }
 
         // Revives: using a downed teammate's body from the hand (FUN_140261de0 with the hand entry, called at 0x1402519b9
@@ -4732,6 +4857,8 @@ namespace pdnet::gamepatches
         void TournamentHooks()
         {
             bool revives = HookCall(0x1402519b9, 0x140261de0, reinterpret_cast<void*>(&HookedUseBody));
+            bool uses = HookCall(0x140251a0d, 0x140258180, reinterpret_cast<void*>(&HookedStartSkill));
+            Log(L"gamepatch: tournament usage data: skill uses %s", uses ? L"counted" : L"NOT counted");
             bool option = WrapCommand<SessionCommandFn>(0x1403f1150 + 45 * 8, 0x140213cb0, &HookedRatingGet, g_ratingGet, L"Rating option (Tournament)");
             option = HookCall(0x140213c75, 0x140183010, reinterpret_cast<void*>(&HookedTypePicker)) && option;
             bool header = WrapCommand<MenuCommandFn>(0x1403eefe0 + 24 * 8, 0x140207870, &HookedDrawPlainText, g_drawPlainText, L"Tournament board header");
