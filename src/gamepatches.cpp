@@ -1858,19 +1858,22 @@ namespace pdnet::gamepatches
         }
 
         // Revives: using a downed teammate's body from the hand (FUN_140261de0 with the hand entry, called at 0x1402519b9
-        // on the PC of the player using it; online it sends PlayerRevive). Entry +0x3c: the body's owner (match slot; -1:
-        // none, e.g. Capture the Capsule's capsule), +0x28: the player object using it (+0x14 slot, +0x1c team).
+        // on the PC of the player using it; online it sends PlayerRevive). The entry is one of the player object's four
+        // (+0x388, 0x50 each), so whose it is follows from its address: its +0x28 is not the player object but the part at +0x40
+        // (slot at +4); reading that as the player counted no revive at all (Stable 17.0.20 - 17.0.22). Entry +0x3c: the
+        // body's owner (match slot; -1: none). Player object +0x1c: team.
         using UseBodyFn = void (*)(uint8_t* entry);
-        bool IsRevive(uint8_t* entry)
+        bool IsRevive(uint8_t* entry, int& owner)
         {
             __try
             {
-                int owner = *reinterpret_cast<int32_t*>(entry + 0x3c);
-                uint8_t* user = *reinterpret_cast<uint8_t**>(entry + 0x28);
-                if (owner < 0 || owner > 3 || !user) return false;
-                int slot = *reinterpret_cast<int32_t*>(user + 0x14);
+                owner = *reinterpret_cast<int32_t*>(entry + 0x3c);
+                int slot = LocalSlot();
+                if (owner < 0 || owner > 3 || slot < 0 || slot > 3 || owner == slot) return false;
+                uint8_t* me = *reinterpret_cast<uint8_t**>(At(0x1404bc9d8) + slot * 8);
                 uint8_t* body = *reinterpret_cast<uint8_t**>(At(0x1404bc9d8) + owner * 8);
-                return slot == LocalSlot() && owner != slot && body && *reinterpret_cast<int32_t*>(body + 0x1c) == *reinterpret_cast<int32_t*>(user + 0x1c);
+                if (!me || !body || entry < me + 0x388 || entry >= me + 0x388 + 4 * 0x50) return false;
+                return *reinterpret_cast<int32_t*>(body + 0x1c) == *reinterpret_cast<int32_t*>(me + 0x1c);
             }
             __except (EXCEPTION_EXECUTE_HANDLER)
             {
@@ -1879,8 +1882,12 @@ namespace pdnet::gamepatches
         }
         void HookedUseBody(uint8_t* entry)
         {
-            if (entry && g_matchStarted && IsRevive(entry))
-                Log(L"tournament: this player revived slot %d (%d this match)", *reinterpret_cast<int32_t*>(entry + 0x3c), ++g_matchRevives);
+            int owner = -1;
+            if (entry && g_matchStarted)
+            {
+                if (IsRevive(entry, owner)) Log(L"tournament: this player revived slot %d (%d this match)", owner, ++g_matchRevives);
+                else Log(L"tournament: a body used, not a teammate's by this player (body's slot %d, this player's %d)", owner, LocalSlot());
+            }
             reinterpret_cast<UseBodyFn>(At(0x140261de0))(entry);
         }
         void RatedLobbies()
