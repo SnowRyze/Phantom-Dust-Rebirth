@@ -255,12 +255,14 @@ use_pdlaunch() {
     touch "$game/local.env"
     if pdlaunch_runs_game; then
         cp -f "$kit/pdlaunch.exe" "$kit/pd_loader_core.dll" "$game/"
+        # SkillEditor's PDPL plugin for skill packs (.sp4): pdlaunch takes it from its own folder, which is the game's here
+        if [ -f "$kit/skill_loader.dll" ]; then cp -f "$kit/skill_loader.dll" "$game/"; else rm -f "$game/skill_loader.dll"; fi
         exe=$(sed -n "s/^export UWP_EXE='\(.*\)'$/\1/p" "$game/identity.env" | tail -1)
         printf "# Phantom Dust Rebirth: wine-uwp starts pdlaunch.exe, which starts the game with pdnet and the mod loader, as on Windows (setup-linux.sh)\nexport UWP_EXE='pdlaunch.exe'\nexport PDLAUNCH_GAME='%s'\n" \
             "${exe:-PDUWP.exe}" >> "$game/local.env"
         install_7zip || say "(Without 7-Zip the mods still load, but the Mods list can't read their details or new maps.)"
     else
-        rm -f "$game/pdlaunch.exe" "$game/pd_loader_core.dll"
+        rm -f "$game/pdlaunch.exe" "$game/pd_loader_core.dll" "$game/skill_loader.dll"
         printf '# Phantom Dust Rebirth: pdnet loaded the way pdlaunch.exe does on Windows (setup-linux.sh)\n%s\n' "$inject" >> "$game/local.env"
     fi
 }
@@ -290,7 +292,7 @@ install_7zip() {
 if [ $action = remove ]; then
     [ -n "$game" ] || fail "Phantom Dust is not installed in $data."
     running && fail "close Phantom Dust first."
-    rm -f "$game"/{pdnet.dll,pdnet.ini,eos.ini,EOSSDK-Win64-Shipping.dll,xaudio2_9redist.dll,kit-version.txt,charsel-portraits.bin,before-start.sh,pdlaunch.exe,pd_loader_core.dll}
+    rm -f "$game"/{pdnet.dll,pdnet.ini,eos.ini,EOSSDK-Win64-Shipping.dll,xaudio2_9redist.dll,kit-version.txt,charsel-portraits.bin,before-start.sh,pdlaunch.exe,pd_loader_core.dll,skill_loader.dll}
     # only what this script wrote
     grep -qs 'written by setup-linux.sh' "$launcher" && rm -f "$launcher"
     grep -qs 'written by setup-linux.sh' "$menu_entry" && rm -f "$menu_entry"
@@ -407,6 +409,7 @@ print("update", best[0], best[1], m.group(1).lower() if m else "-", "revert" if 
                { ! cmp -s "$kit/pdnet.dll" "$game/pdnet.dll" || ! cmp -s "$kit/kit-version.txt" "$game/kit-version.txt" ||
                  { [ -f "$kit/charsel-portraits.bin" ] && ! cmp -s "$kit/charsel-portraits.bin" "$game/charsel-portraits.bin"; } ||
                  { pdlaunch_runs_game && { ! cmp -s "$kit/pdlaunch.exe" "$game/pdlaunch.exe" || ! cmp -s "$kit/pd_loader_core.dll" "$game/pd_loader_core.dll" ||
+                   { [ -f "$kit/skill_loader.dll" ] && ! cmp -s "$kit/skill_loader.dll" "$game/skill_loader.dll"; } ||
                    ! grep -qs PDLAUNCH_GAME "$game/local.env"; }; }; }; then
                 say "The game's pdnet files aren't this kit's; copying the kit's."
                 update_game
