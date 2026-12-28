@@ -125,18 +125,23 @@ Set-Content $nameFile $Name -Encoding UTF8 -ErrorAction SilentlyContinue
 # --- let the game load pdnet from this folder -----------------------------------------------------
 # The game runs in a sandbox; let it read (only) this folder, so it can load pdnet.dll and the settings files.
 Get-ChildItem $kit -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
-& icacls.exe $kit /grant '*S-1-15-2-1:(OI)(CI)(RX)' /T /Q 2>&1 | Out-Null
-if ($LASTEXITCODE -ne 0) {
-    # Some file was refused, often one an antivirus blocks (Reason flags remove.ps1). Only the folder and
-    # the files the game loads (dll, ini, bin) must work; Setup carries on without the others.
+# With 'Stop', Windows PowerShell ends the script at icacls's first error line, before its exit code is looked at.
+function GrantRead([string]$path, [string[]]$more) {
+    $ErrorActionPreference = 'Continue'
+    & icacls.exe $path /grant '*S-1-15-2-1:(OI)(CI)(RX)' @more /Q 2>&1 | Out-Null
+    $LASTEXITCODE -eq 0
+}
+if (-not (GrantRead $kit '/T')) {
+    # Some file was refused: firewall.log from an earlier Setup (its administrator step made it) or one an antivirus
+    # blocks (Reason flags remove.ps1). Only the folder and the files the game loads (dll, ini, bin) must work; Setup
+    # carries on without the others.
     $refused = @()
     foreach ($f in @(Get-Item $kit) + @(Get-ChildItem $kit -Recurse -File -Include *.dll, *.ini, *.bin)) {
-        & icacls.exe $f.FullName /grant '*S-1-15-2-1:(OI)(CI)(RX)' /Q 2>&1 | Out-Null
-        if ($LASTEXITCODE -ne 0) { $refused += $f.Name }
+        if (-not (GrantRead $f.FullName)) { $refused += $f.Name }
     }
     if ($refused) { Fail "Could not give the game read access to $($refused -join ', ') (icacls failed). If your antivirus blocks it, add this folder to its exclusions; otherwise move the folder somewhere under your user folder. Then try again." }
-    Write-Host 'Note: Windows or your antivirus blocked some pdnet files the game does not need (often remove.ps1).' -ForegroundColor Yellow
-    Write-Host 'Setup carries on. If Remove.bat or Collect-Log.bat does not work later, add this folder to your antivirus exclusions.' -ForegroundColor Yellow
+    Write-Host 'Note: some pdnet files the game does not need were skipped (normal when Setup has run here before). Setup carries on.' -ForegroundColor Yellow
+    Write-Host 'If Remove.bat or Collect-Log.bat does not work later, your antivirus may block it: add this folder to its exclusions.' -ForegroundColor Yellow
 }
 
 Add-Type -TypeDefinition @'
