@@ -1869,7 +1869,8 @@ namespace pdnet::gamepatches
         // schools, and the character's movement type. Not shown anywhere in game.
 
         // A skill's name: the text rows (DAT_1404bdc48, 12 bytes each: text id, name and description as offsets from the
-        // row itself; how many: skill data +0x34008), by the text id in the skill's record (+0). From memory, so a skill mod's names count.
+        // row itself; how many: skill data +0x34008). The skill's record (+0) has its row's place in the table, from 0, not
+        // the row's text id: looked up as an id, every name was another skill's. From memory, so a skill mod's names count.
         bool SkillText(int id, char* name, size_t size, int& school)
         {
             __try
@@ -1881,14 +1882,10 @@ namespace pdnet::gamepatches
                 const uint8_t* skill = skills + id * 0x90;
                 school = *reinterpret_cast<const int16_t*>(skill + 0x12);
                 int text = *reinterpret_cast<const int16_t*>(skill), count = *reinterpret_cast<const int32_t*>(data + 0x34008);
-                for (int i = 0; i < count && i < 2048; ++i)
-                {
-                    const uint8_t* row = rows + i * 12;
-                    if (*reinterpret_cast<const int32_t*>(row) != text) continue;
-                    strncpy_s(name, size, reinterpret_cast<const char*>(row + *reinterpret_cast<const int32_t*>(row + 4)), _TRUNCATE);
-                    return name[0] != 0;
-                }
-                return false;
+                if (text < 0 || text >= count) return false;
+                const uint8_t* row = rows + text * 12;
+                strncpy_s(name, size, reinterpret_cast<const char*>(row + *reinterpret_cast<const int32_t*>(row + 4)), _TRUNCATE);
+                return name[0] != 0;
             }
             __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
         }
