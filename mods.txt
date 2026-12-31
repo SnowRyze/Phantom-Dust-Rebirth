@@ -16,4 +16,4 @@ svs-oil-rig     SnowRyze/SvS-Oil-Rig  release=0.4 file=https://github.com/SnowRy
 butterfly       eat872338/pd_butterfly  release=0.4.2 file=https://github.com/eat872338/pd_butterfly/releases/download/0.4.2/butterfly.0.4.2.zip sha256=6a2cdc2b4e0374bfe52155c4b981c683ca543476cc777bfacd54e134da52ac77
 octagon         SurrealSam2/PD_Octagon  release=0.3 file=https://github.com/SurrealSam2/PD_Octagon/releases/download/0.3/Octagon.0.3.zip sha256=c0687fa29aec8b7109382d5b21859d44450fd0dc0ec0d05e48b29f23ad4eea2e
 engel           eat872338/pd_engel  release=0.4.5.2 file=https://github.com/eat872338/pd_engel/releases/download/0.4.5.2/engel.0.4.5.2.zip sha256=9afc763bfc2507bcca21ea0cb071ef0969b39d58fb3f3b2f85318fc7421daa9d
-botanicmap      Slowpooch/Botanicmap  release=0.5 file=https://github.com/Slowpooch/Botanicmap/releases/download/0.5/Botanic.0.5.zip sha256=cca1fcadd51aafb7ced3af42ec1b29d43808c159bda20167beb58241e2a742d2
+botanicmap      Slowpooch/Botanicmap  release=0.55 file=https://github.com/Slowpooch/Botanicmap/releases/download/0.55/Botanic.0.55.zip sha256=8f21940cd5864b3a08844576097414b92cd6db4291221ed77b04795ec5ec0145
